@@ -20,6 +20,15 @@ NOMI_ACCESSO_TIPO = {
     100: 'Gestione dati',
 }
 
+# Mappa idtipoconto -> nome, come restituita da /api/conto/tipi_conto (usata se non caricata)
+TIPI_CONTO_PREDEFINITI = {
+    1: "Cassa",
+    2: "Banca",
+    3: "Prepagata",
+    4: "Altro Digitale",
+    5: "Altro Contanti",
+}
+
 # Combinazioni per cui l'app web disabilita l'inserimento di voci
 ACCESSO_TIPO_SOLA_LETTURA = (11, 12, 13)
 TIPO_INCARICO_SOLA_LETTURA = (4, 5)
@@ -179,18 +188,12 @@ class ContoCassa:
             f'unità=({self.codiceUnita},{self.nomeUnita}))')
 
     @classmethod
-    def from_payload(cls, data: dict):
+    def from_payload(cls, data: dict, tipi_conto: Optional[dict[int, str]] = None):
+        '''`tipi_conto`: mappa id -> nome da /conto/tipi_conto; se assente si usa quella predefinita'''
         data_inizio_attivita = parse_nullable_isoformat_datetime(data.get("data_inizio_attivita"))
         data_fine_attivita = parse_nullable_isoformat_datetime(data.get("data_fine_attivita"))
 
-        # Mappa gli idtipoconto alle rispettive stringhe, ricavata da /api/conto/tipi_conto
-        tipo_conto_str_by_integer_map = {
-            1: "Cassa",
-            2: "Banca",
-            3: "Prepagata",
-            4: "Altro Digitale",
-            5: "Altro Contanti",
-        }
+        tipo_conto_str_by_integer_map = tipi_conto or TIPI_CONTO_PREDEFINITI
 
         # Restituisce un'istanza della dataclass
         return cls(

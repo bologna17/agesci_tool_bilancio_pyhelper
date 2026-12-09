@@ -45,12 +45,13 @@ def test_from_token_senza_chiamate(api):
 def test_from_token_poi_load(api):
     payload = login_payload()
     api.get(f'{API_BASE_URL}/rendiconto/list', json=anni_payload())
+    api.get(f'{API_BASE_URL}/conto/tipi_conto', json=[])
     api.post(f'{API_BASE_URL}/conto/listbyparams', json=[])
     api.post(f'{API_BASE_URL}/vocecassa/categorie', json=[])
     client = ToolBilancioClient.from_token(payload['accessToken'], payload['userInfo'])
     client.load()
     assert [c.request.url.removeprefix(API_BASE_URL) for c in api.calls] == [
-        '/rendiconto/list', '/conto/listbyparams', '/vocecassa/categorie']
+        '/rendiconto/list', '/conto/tipi_conto', '/conto/listbyparams', '/vocecassa/categorie']
     assert all(c.request.headers['Authorization'] == f'Bearer {payload["accessToken"]}' for c in api.calls)
 
 

@@ -58,6 +58,8 @@ class ToolBilancioClient:
         self.anno_esercizio_active: Optional[AnnoEsercizio] = None
         # Altributo conti(casse/banche)
         self.conti: list[ContoCassa] = []
+        self.tipi_conto: Optional[dict[int, str]] = None
+        '''Mappa idtipoconto -> nome, caricata da /conto/tipi_conto al primo load_conti()'''
         # Altributo categorie
         self.categorie: list[Categoria] = []
 
@@ -249,21 +251,28 @@ class ToolBilancioClient:
             self.load_conti()
             self.load_categorie()
 
-    def load_conti(self):
-        if not self.is_authenticated():
-            raise ToolBilancioNoLoginError()
+    def load_tipi_conto(self):
+        tipi_raw = self._get_json('GET', '/conto/tipi_conto')
+        try:
+            self.tipi_conto = {int(t['value']): t['label'] for t in tipi_raw}
+        except (TypeError, KeyError, ValueError) as e:
+            raise ToolBilancioResponseError('Tipi di conto: formato della risposta inatteso') from e
+        logger.info('Trovati %d tipi di conto', len(self.tipi_conto))
 
+    def load_conti(self):
         payload = {
             **self._payload_accesso(),
             'loadAllByZona': False,
             'contoid': 0,
         }
+        if self.tipi_conto is None:
+            self.load_tipi_conto()
 
         conti_raw = self._get_json('POST', '/conto/listbyparams', json=payload)
 
         self.conti = []
         for obj_raw in conti_raw:
-            conto_obj = ContoCassa.from_payload(obj_raw)
+            conto_obj = ContoCassa.from_payload(obj_raw, self.tipi_conto)
 
             if not conto_obj.is_active(payload['rendicontoid']):
                 logger.debug('Ignorato conto non attivo %s', conto_obj)

@@ -98,6 +98,14 @@ def conti_payload():
     ]
 
 
+def tipi_conto_payload():
+    return [
+        {'value': 1, 'label': 'Cassa'}, {'value': 2, 'label': 'Banca'}, {'value': 3, 'label': 'Prepagata'},
+        {'value': 4, 'label': 'Altro Digitale'}, {'value': 5, 'label': 'Altro Contanti'},
+        {'value': 6, 'label': 'Nuovo Tipo'},
+    ]
+
+
 def categorie_payload():
     return [
         {'value': 10, 'label': 'CENSIMENTI', 'nomeUnita': None},
@@ -132,6 +140,7 @@ def api_base(api):
     '''Risposte standard per login e caricamento iniziale.'''
     api.post(f'{API_BASE_URL}/login', json=login_payload())
     api.get(f'{API_BASE_URL}/rendiconto/list', json=anni_payload())
+    api.get(f'{API_BASE_URL}/conto/tipi_conto', json=tipi_conto_payload())
     api.post(f'{API_BASE_URL}/conto/listbyparams', json=conti_payload())
     api.post(f'{API_BASE_URL}/vocecassa/categorie', json=categorie_payload())
     return api

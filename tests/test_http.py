@@ -60,7 +60,7 @@ def test_errori_non_contengono_la_password(api):
 def test_timeout_applicato_a_tutte_le_richieste(api_base):
     client = ToolBilancioClient(CODICE_SOCIO, PASSWORD, timeout=7)
     client.login_and_load()
-    assert len(api_base.calls) == 4
+    assert len(api_base.calls) == 5
     for call in api_base.calls:
         assert call.request.req_kwargs['timeout'] == 7
 
@@ -86,3 +86,13 @@ def test_errore_http_su_caricamento(api):
     client = ToolBilancioClient(CODICE_SOCIO, PASSWORD)
     with pytest.raises(ToolBilancioHttpError, match='HTTP 502'):
         client.login_and_load()
+
+
+def test_tipi_conto_caricati_una_volta(api_base):
+    client = ToolBilancioClient(CODICE_SOCIO, PASSWORD)
+    client.login_and_load()
+    client.select_anno_esercizio(5)
+    percorsi = [c.request.url.removeprefix(API_BASE_URL) for c in api_base.calls]
+    assert percorsi.count('/conto/tipi_conto') == 1
+    assert client.tipi_conto[6] == 'Nuovo Tipo'
+    assert {c.tipoconto_str for c in client.conti} == {'Banca', 'Cassa'}
