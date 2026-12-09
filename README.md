@@ -41,13 +41,77 @@ client = ToolBilancioClient(CODICE_SOCIO, BUONASTRADA_PASSWORD)
 client.login_and_load()
 ```
 
+La password si può anche passare solo al login, così il client non la conserva:
+
+```python
+client = ToolBilancioClient(CODICE_SOCIO)
+client.login_and_load(BUONASTRADA_PASSWORD)
+```
+
+Il token di accesso dura 7 giorni. Per riusarlo senza password (ad esempio in un servizio che non deve conservare le credenziali) si salvano `client.token` e `client.user_info` e si ricrea il client:
+
+```python
+client = ToolBilancioClient.from_token(token, user_info)
+client.load()
+```
+
+#### Incarico e anno di esercizio
+
+Quasi tutte le chiamate dipendono dall'incarico e dall'anno di esercizio selezionati.
+
+- Incarico: di default il primo non in sola lettura, come fa l'app. Gli incarichi sono in `client.accessi_incarichi` (con `descrizione`, ad esempio "Capo gruppo - NOME GRUPPO", e `sola_lettura`); si cambia con `client.select_incarico(indice)`.
+- Anno: di default quello in corso, altrimenti il più recente ancora modificabile. Gli anni sono in `client.anni_esercizio` (con `in_corso` e `modificabile`); si cambia con `client.select_anno_esercizio(rendicontoid)`. `client.is_anno_bloccato()` dice se il servizio permette ancora modifiche.
+
+Cambiando incarico o anno conti e categorie vengono ricaricati.
+
+#### Letture
+
+- `client.conti`, `client.categorie`: conti attivi e categorie
+- `client.list_voci(conto=..., data_da=..., data_a=..., categoria=..., tipo='entrata'|'uscita')`: voci di prima nota, filtrate e ordinate per data. Il servizio filtra solo per conto, gli altri filtri sono applicati sul risultato.
+- `client.get_tipi_voce(verso='entrata'|'uscita', scout=None)`: tipi di entrata/uscita utilizzabili con l'incarico selezionato. Ci sono le voci del ministero e le voci "scout", più dettagliate, diverse per gruppo, zona e regione. Gli id cambiano ogni anno, per cui i file in `development/tipologie-*.json` sono solo un esempio storico.
+
+#### Scritture
+
+`client.post_voce(voce)` inserisce una voce. Prima dell'invio la voce viene controllata (`client.valida_voce(voce)`): incarico non in sola lettura, conto attivo, una sola tra entrata e uscita con importo diverso da 0, tipo valido per l'incarico, data dentro l'anno, anno non bloccato. Se il servizio rifiuta l'operazione viene sollevato `ToolBilancioRifiutoError` con il messaggio del servizio.
+
+Attenzione: non esiste un ambiente di prova, ogni scrittura finisce nel bilancio reale.
+
+#### Messaggi ed errori
+
+Il modulo usa `logging` (logger `agesci_tool_bilancio_pyhelper`) e non stampa nulla. Per vedere i messaggi:
+
+```python
+import logging
+logging.basicConfig(level=logging.INFO)
+```
+
+Password e token non vengono mai registrati. Tutte le richieste hanno un timeout (30 secondi di default, parametro `timeout` del client). Gli errori sono eccezioni `ToolBilancio...Error`, definite in `errors.py`.
+
 # Esempi
 
 Vedere `esempio.py` per vedere un esempio aggiornato di utilizzo del modulo.
 
 Nella cartella `archivio` ci sono un po' di script che ho scritto. Ma alcuni potrebbero non funzionare con l'ultima versione.
 
-#### Prerequisiti
+#### Prerequisiti e installazione
 
-Sviluppato con python3.12, credo basti python 3.10 ma non ho testato.
-Moduli pyjwt e requests.
+Python 3.11 o successivo. Moduli requests, pyjwt e pytz.
+
+```bash
+pip install git+https://github.com/Agno94/agesci_tool_bilancio_pyhelper.git
+```
+
+#### Test
+
+I test usano risposte HTTP simulate e non chiamano il servizio reale:
+
+```bash
+pip install -e '.[dev]'
+pytest
+```
+
+`development/verifica_lettura.py` fa invece una verifica dal vivo, in sola lettura, con le proprie credenziali (vedi le istruzioni nel file).
+
+#### Licenza
+
+Vedi `LICENSE`: licenza di tipo MIT, con in più il divieto di includere il software in dataset usati per addestrare o migliorare algoritmi di apprendimento automatico, inclusi intelligenza artificiale, elaborazione del linguaggio naturale e data mining.
