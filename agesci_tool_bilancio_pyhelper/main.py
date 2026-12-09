@@ -12,6 +12,7 @@ from .errors import ToolBilancioNoAnnoError
 from .errors import ToolBilancioNoIncaricoError
 from .errors import ToolBilancioNoLoginError
 from .errors import ToolBilancioResponseError
+from .errors import ToolBilancioRifiutoError
 
 
 from .types import AnnoEsercizio
@@ -394,7 +395,7 @@ class ToolBilancioClient:
     def post_voce(self, vocebilancio: VoceBilancio, debug: bool = False):
         conto = vocebilancio.conto
         if conto is None:
-            raise ValueError
+            raise ValueError('La voce deve avere un conto')
 
         payload = {
             'vocecassa': vocebilancio.payload_for_post(),
@@ -406,13 +407,15 @@ class ToolBilancioClient:
         log_payload = logger.info if debug else logger.debug
         log_payload('Invio payload: %s', json.dumps(payload))
 
-        voce_raw = self._get_json('POST', '/vocecassa/save', json=payload)
-        log_payload('Ricevuto payload: %s', json.dumps(voce_raw))
+        response = self._request('POST', '/vocecassa/save', json=payload)
+        self._check_status(response, 'Salvataggio voce')
+        log_payload('Ricevuto payload: %s', response.text)
+        voce_raw = self._json_o_rifiuto(response, 'Salvataggio voce')
 
         try:
             inserted_voce = VoceBilancio.from_payload(voce_raw, self.conti, self.categorie)
         except Exception as e:
-            logger.warning('POST di voce potrebbe essere fallito, parsing non riuscito: %s', json.dumps(voce_raw))
+            logger.warning('POST di voce potrebbe essere fallito, parsing non riuscito: %s', response.text)
             raise ToolBilancioResponseError('Parsing risposta fallito') from e
 
         return inserted_voce
@@ -460,6 +463,23 @@ class ToolBilancioClient:
             return response.json()
         except ValueError as e:
             raise ToolBilancioResponseError(f'{operazione}: risposta non in formato JSON') from e
+
+    @staticmethod
+    def _json_o_rifiuto(response: requests.Response, operazione: str):
+        '''
+        Per le operazioni di scrittura il servizio risponde 200 anche quando rifiuta l'operazione,
+        con un messaggio testuale al posto dell'oggetto JSON (l'app web lo mostra come errore).
+        '''
+        try:
+            data = response.json()
+        except ValueError:
+            data = response.text
+        if isinstance(data, str):
+            messaggio = data.strip()[:300] or 'nessun messaggio'
+            raise ToolBilancioRifiutoError(f'{operazione} rifiutato dal servizio: {messaggio}')
+        if not isinstance(data, dict):
+            raise ToolBilancioResponseError(f'{operazione}: formato della risposta inatteso')
+        return data
 
     def _get_json(self, method: str, path: str, **kwargs):
         '''Richiesta che deve rispondere 200 con JSON; ritorna il JSON decodificato.'''
