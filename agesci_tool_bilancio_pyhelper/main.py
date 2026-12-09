@@ -30,7 +30,16 @@ DEFAULT_TIMEOUT = 30
 
 class ToolBilancioClient:
 
-    def __init__(self, usercode: str, password: str, timeout: float = DEFAULT_TIMEOUT):
+    def __init__(
+        self,
+        usercode: Optional[str] = None,
+        password: Optional[str] = None,
+        timeout: float = DEFAULT_TIMEOUT,
+    ):
+        '''
+        `password` è facoltativa: si può passare direttamente a login(), così il client non la
+        conserva, oppure creare il client da un token già ottenuto con from_token().
+        '''
         # requests.Session per non settare ogni volta gli headers
         self.session = requests.Session()
         self.timeout = timeout
@@ -39,6 +48,8 @@ class ToolBilancioClient:
         self.password = password
         self.token: Optional[str] = None
         self.token_expires_at: Optional[datetime.datetime] = None
+        self.user_info: Optional[dict] = None
+        '''Campo userInfo della risposta di login (contiene anche dati personali: non registrarlo)'''
         # Descrizioni accessi/incarichi autorizzati
         self.accessi_incarichi: list[DescrizioneAccesso] = None
         self.accesso_incarico_active: Optional[DescrizioneAccesso] = None
@@ -50,9 +61,23 @@ class ToolBilancioClient:
         # Altributo categorie
         self.categorie: list[Categoria] = []
 
-    def login_and_load(self):
+    @classmethod
+    def from_token(cls, token: str, user_info: dict, timeout: float = DEFAULT_TIMEOUT) -> 'ToolBilancioClient':
+        '''
+        Crea un client da una sessione già ottenuta (token e user_info di un login precedente),
+        senza bisogno della password. Non fa chiamate: usare load() per caricare i dati.
+        '''
+        client = cls(usercode=str(user_info['codiceSocio']), timeout=timeout)
+        client._set_session(token, user_info)
+        return client
+
+    def login_and_load(self, password: Optional[str] = None):
         # Login
-        self.login()
+        self.login(password)
+        self.load()
+
+    def load(self):
+        '''Carica anni di esercizio e, se è stato possibile selezionare anno e incarico, conti e categorie'''
         # Inizializzazione "rendiconti"(ovvero anni esercizio bilancio)
         self.load_anni_esercizio()
         if self.anno_esercizio_active is None or self.accesso_incarico_active is None:
@@ -63,38 +88,52 @@ class ToolBilancioClient:
         # Inizializzazione categorie
         self.load_categorie()
 
-    def login(self):
+    def login(self, password: Optional[str] = None):
+        '''
+        Login con codice socio e password. La password passata come argomento non viene
+        conservata nel client; se manca si usa quella data al costruttore.
+        '''
+        password = password if password is not None else self.password
+        if not self.usercode or not password:
+            raise ValueError('Per il login servono codice socio e password')
+
         self.session.headers.pop('Authorization', None)
         response = self._request('POST', '/login', json={
             "username": self.usercode,
-            "password": self.password,
+            "password": password,
         })
+        del password
 
         if response.status_code in (400, 401, 403):
             raise ToolBilancioLoginError(f'Login rifiutato (HTTP {response.status_code})')
         self._check_status(response, 'Login')
         data = self._json(response, 'Login')
-        if not isinstance(data, dict) or not data.get('accessToken'):
+        if not isinstance(data, dict) or not data.get('accessToken') or not isinstance(data.get('userInfo'), dict):
             raise ToolBilancioLoginError('Login rifiutato: risposta senza token')
 
+        self._set_session(data['accessToken'], data['userInfo'])
+        logger.info('Login riuscito, token valido fino a %s', self.token_expires_at)
+
+    def _set_session(self, token: str, user_info: dict):
+        '''Imposta token e incarichi a partire dai dati restituiti dal login'''
         # Salva il token JWT
-        self.token = data.get("accessToken")
+        self.token = token
         decoded_token = jwt.decode(
             self.token, options={"verify_signature": False})
         # Scadenza come datetime con fuso UTC: fromtimestamp senza tz darebbe l'ora locale "naive"
         self.token_expires_at = datetime.datetime.fromtimestamp(decoded_token["exp"], tz=datetime.timezone.utc)
         self.session.headers['Authorization'] = f'Bearer {self.token}'
-        logger.info('Login riuscito, token valido fino a %s', self.token_expires_at)
+        self.user_info = user_info
 
         # Dati socio
-        main_tipo_incarico = data['userInfo']['tipoIncarico']
+        main_tipo_incarico = user_info['tipoIncarico']
         self.accessi_incarichi = [
             DescrizioneAccesso.from_payload_incarico(
                 usercode=self.usercode,
                 main=main_tipo_incarico,
                 incarico_socio=raw_incarico,
             )
-            for raw_incarico in data["userInfo"].get("incarichiSocio") or []
+            for raw_incarico in user_info.get("incarichiSocio") or []
         ]
         self.accesso_incarico_active = self._incarico_predefinito()
 
