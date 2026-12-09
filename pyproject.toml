@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agesci_tool_bilancio_pyhelper"
+version = "0.1.0"
+description = "Client Python non ufficiale per l'API interna di AGESCI Tool Bilancio"
+readme = "README.md"
+license-files = ["LICENSE"]
+authors = [{ name = "Andrea Agnolin" }]
+requires-python = ">=3.11"
+dependencies = [
+    "requests>=2.31",
+    "pyjwt>=2.8",
+    "pytz>=2024.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/Agno94/agesci_tool_bilancio_pyhelper"
+
+[tool.setuptools]
+packages = ["agesci_tool_bilancio_pyhelper"]
