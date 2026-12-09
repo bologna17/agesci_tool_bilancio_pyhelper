@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agesci_tool_bilancio_pyhelper"
-version = "0.1.0"
+version = "0.2.0"
 description = "Client Python non ufficiale per l'API interna di AGESCI Tool Bilancio"
 readme = "README.md"
 license-files = ["LICENSE"]
