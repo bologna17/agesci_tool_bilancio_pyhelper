@@ -142,3 +142,39 @@ def test_senza_validazione(client, api_base):
     api_base.post(SAVE, json=voce(557, str(OGGI), uscita=1.0))
     client.post_voce(nuova_voce(client, dati_uscita=DettagliVoce(importo=1, idtipo=323)), valida=False)
     assert len(salvate(api_base)) == 1
+
+
+# --- Eliminazione
+
+DELETE = f'{API_BASE_URL}/vocecassa/delete'
+
+
+@pytest.mark.parametrize('risposta', [{'json': 555}, {'body': '555', 'content_type': 'text/plain'}])
+def test_eliminazione_ok(client, api_base, risposta):
+    api_base.post(DELETE, **risposta)
+    client.delete_voce(555, contoid=233)
+    body = json.loads(api_base.calls[-1].request.body)
+    assert body['voceCassaToDeleteId'] == 555
+    assert body['req']['contoid'] == 233 and body['req']['rendicontoid'] == 6
+
+
+def test_eliminazione_senza_contoid(client, api_base):
+    api_base.post(DELETE, json=555)
+    client.delete_voce(555)
+    assert 'contoid' not in json.loads(api_base.calls[-1].request.body)['req']
+
+
+@pytest.mark.parametrize('risposta', [
+    {'json': 'Voce consolidata, impossibile eliminare'},
+    {'body': 'Voce consolidata, impossibile eliminare', 'content_type': 'text/plain'},
+])
+def test_eliminazione_rifiutata(client, api_base, risposta):
+    api_base.post(DELETE, **risposta)
+    with pytest.raises(ToolBilancioRifiutoError, match='consolidata'):
+        client.delete_voce(555, contoid=233)
+
+
+def test_eliminazione_risposta_inattesa(client, api_base):
+    api_base.post(DELETE, json={'id': 999})
+    with pytest.raises(ToolBilancioResponseError):
+        client.delete_voce(555)

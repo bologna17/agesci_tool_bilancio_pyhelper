@@ -544,10 +544,15 @@ class ToolBilancioClient:
 
         return inserted_voce
 
-    def delete_voce(self, voceid: int, debug: bool = False):
+    def delete_voce(self, voceid: int, debug: bool = False, contoid: Optional[int] = None):
+        '''
+        Elimina una voce. `contoid` è il conto della voce: l'app web lo invia sempre, è facoltativo
+        per compatibilità. Se il servizio rifiuta l'eliminazione solleva ToolBilancioRifiutoError.
+        '''
         payload = {
             'req': {
                 **self._payload_accesso(),
+                **({'contoid': contoid} if contoid is not None else {}),
             },
             'voceCassaToDeleteId': voceid,
         }
@@ -558,9 +563,18 @@ class ToolBilancioClient:
         response = self._request('POST', '/vocecassa/delete', json=payload)
         self._check_status(response, f'Eliminazione voce {voceid}')
         log_payload('Ricevuto payload: %s', response.text)
-        if response.text.strip() != str(voceid):
-            logger.warning('POST per eliminazione di %s potrebbe essere fallito: %s', voceid, response.text)
-            raise ToolBilancioResponseError('Risposta delete voce non gestita')
+        # In caso di successo il servizio risponde con l'id della voce eliminata
+        try:
+            data = response.json()
+        except ValueError:
+            data = response.text
+        if str(data).strip() == str(voceid):
+            return
+        if isinstance(data, str):
+            messaggio = data.strip()[:300] or 'nessun messaggio'
+            raise ToolBilancioRifiutoError(f'Eliminazione voce {voceid} rifiutata dal servizio: {messaggio}')
+        logger.warning('POST per eliminazione di %s potrebbe essere fallito: %s', voceid, response.text)
+        raise ToolBilancioResponseError('Risposta delete voce non gestita')
 
     def request(self, method: str, url_end: str, *args, **kwargs) -> requests.Response:
         '''Richiesta generica verso l'API; non controlla lo status della risposta.'''
