@@ -328,6 +328,17 @@ class ToolBilancioClient:
         self.tipi_voce = tipi
         logger.info('Trovati %d tipi di entrata/uscita', len(tipi))
 
+    def is_anno_bloccato(self) -> bool:
+        '''
+        True se il servizio non permette modifiche all'anno di esercizio selezionato
+        (stessa verifica che fa l'app web prima di abilitare l'inserimento di voci).
+        '''
+        payload = {**self._payload_accesso(), 'contoid': 0}
+        risposta = self._get_json('POST', '/rendiconto/checkifnoteditable', json=payload)
+        if not isinstance(risposta, bool):
+            raise ToolBilancioResponseError('Verifica blocco anno: formato della risposta inatteso')
+        return risposta
+
     def get_tipi_voce(self, verso: Optional[str] = None, scout: Optional[bool] = None) -> list[TipoVoce]:
         '''
         Tipi utilizzabili con l'incarico selezionato, come li propone l'app web: le voci del ministero

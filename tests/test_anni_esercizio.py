@@ -94,3 +94,21 @@ def test_ricarica_anni_mantiene_selezione(api):
     client.select_anno_esercizio(5, reload=False)
     client.load_anni_esercizio()
     assert client.anno_esercizio_active.id == 5
+
+
+@pytest.mark.parametrize('risposta', [False, True])
+def test_anno_bloccato(api_base, risposta):
+    api_base.post(f'{API_BASE_URL}/rendiconto/checkifnoteditable', json=risposta)
+    client = ToolBilancioClient(CODICE_SOCIO, PASSWORD)
+    client.login_and_load()
+    assert client.is_anno_bloccato() is risposta
+    body = api_base.calls[-1].request.body
+    assert b'"rendicontoid": 6' in body and b'"contoid": 0' in body
+
+
+def test_anno_bloccato_risposta_inattesa(api_base):
+    api_base.post(f'{API_BASE_URL}/rendiconto/checkifnoteditable', body='boh')
+    client = ToolBilancioClient(CODICE_SOCIO, PASSWORD)
+    client.login_and_load()
+    with pytest.raises(Exception, match='JSON|inatteso'):
+        client.is_anno_bloccato()
