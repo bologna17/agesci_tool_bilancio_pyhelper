@@ -5,6 +5,25 @@ from typing import Any, Optional, Self
 from .utils import ROME
 from .utils import parse_nullable_isoformat_datetime
 
+# Nomi dei tipi di accesso come li mostra l'app web (campo accessoTipo dell'incarico)
+NOMI_ACCESSO_TIPO = {
+    0: 'Consultazione dati',
+    1: 'Responsabile di zona',
+    2: 'Tesoriere di zona',
+    3: 'Capo gruppo',
+    4: 'Tesoriere di gruppo',
+    5: 'Capo unità',
+    6: 'Tesoriere di unità',
+    11: 'Incarico Segreteria',
+    12: 'Incarico Segreteria',
+    13: 'Consultazione dati',
+    100: 'Gestione dati',
+}
+
+# Combinazioni per cui l'app web disabilita l'inserimento di voci
+ACCESSO_TIPO_SOLA_LETTURA = (11, 12, 13)
+TIPO_INCARICO_SOLA_LETTURA = (4, 5)
+
 
 @dataclass(slots=True)
 class DescrizioneAccesso:
@@ -43,7 +62,8 @@ class DescrizioneAccesso:
             # Dati unità
             creg=incarico_socio["dati"].get("creg"),
             czona=incarico_socio["dati"].get("czona"),
-            gruppozona_nome=incarico_socio["dati"].get("gruppozona_nome"),
+            # L'app web invia come gruppozona_nome il campo "nome" dei dati dell'incarico
+            gruppozona_nome=incarico_socio["dati"].get("nome") or incarico_socio["dati"].get("gruppozona_nome"),
             nomeRegione=incarico_socio["dati"].get("nomeRegione"),
             nomeZona=incarico_socio["dati"].get("nomeZona"),
             nomeGruppo=incarico_socio["dati"].get("nomeGruppo"),
@@ -54,6 +74,28 @@ class DescrizioneAccesso:
     def to_payload(self):
         # Ritorna il payload sotto forma di dizionario
         return asdict(self)
+
+    @property
+    def nome_accesso(self) -> str:
+        '''Nome del tipo di accesso come nell'app web, es. "Tesoriere di gruppo"'''
+        return NOMI_ACCESSO_TIPO.get(self.accessoTipo, f'Accesso tipo {self.accessoTipo}')
+
+    @property
+    def descrizione(self) -> str:
+        '''Descrizione leggibile, es. "Capo gruppo - BOLOGNA 17"'''
+        parti = [self.nome_accesso]
+        if self.codiceUnita:
+            parti.append(self.codiceUnita)
+        nome = self.unita_nome or self.gruppozona_nome or self.nomeGruppo
+        if nome:
+            parti.append(nome)
+        return ' - '.join(parti)
+
+    @property
+    def sola_lettura(self) -> bool:
+        '''True se l'app web non permette di inserire voci con questo incarico'''
+        return (self.accessoTipo in ACCESSO_TIPO_SOLA_LETTURA
+                or self.tipoIncarico in TIPO_INCARICO_SOLA_LETTURA)
 
 
 @dataclass(slots=True)

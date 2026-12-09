@@ -8,6 +8,7 @@ import jwt
 
 from .errors import ToolBilancioHttpError
 from .errors import ToolBilancioLoginError
+from .errors import ToolBilancioNoIncaricoError
 from .errors import ToolBilancioNoLoginError
 from .errors import ToolBilancioResponseError
 
@@ -84,29 +85,66 @@ class ToolBilancioClient:
 
         # Dati socio
         main_tipo_incarico = data['userInfo']['tipoIncarico']
-        self.accessi_incarichi = []
-        self.accesso_incarico_active = None
-        for raw_incarico in data["userInfo"]["incarichiSocio"]:
-            accesso = DescrizioneAccesso.from_payload_incarico(
+        self.accessi_incarichi = [
+            DescrizioneAccesso.from_payload_incarico(
                 usercode=self.usercode,
                 main=main_tipo_incarico,
                 incarico_socio=raw_incarico,
             )
-            # Preferisco l'accesso come tesioriere di gruppo/capogruppo se esiste
-            if accesso.codiceUnita is None:
-                self.accesso_incarico_active = accesso
-            self.accessi_incarichi.append(accesso)
+            for raw_incarico in data["userInfo"].get("incarichiSocio") or []
+        ]
+        self.accesso_incarico_active = self._incarico_predefinito()
 
         if not self.accessi_incarichi:
             logger.warning('Nessun accesso/incarico disponibile')
 
-        if not self.accesso_incarico_active:
-            self.accesso_incarico_active = self.accessi_incarichi[0]
-
         logger.info(
             'Trovati %d incarichi/accessi autorizzati, scelto come attivo: %s',
-            len(self.accessi_incarichi), self.accesso_incarico_active,
+            len(self.accessi_incarichi),
+            self.accesso_incarico_active.descrizione if self.accesso_incarico_active else None,
         )
+
+    def _incarico_predefinito(self) -> Optional[DescrizioneAccesso]:
+        '''Come l'app web sceglie il primo incarico, saltando però quelli in sola lettura'''
+        return next(
+            (a for a in self.accessi_incarichi if not a.sola_lettura),
+            self.accessi_incarichi[0] if self.accessi_incarichi else None,
+        )
+
+    def select_incarico(self, incarico: Union[int, DescrizioneAccesso], reload: bool = True):
+        '''
+        Seleziona l'incarico con cui lavorare, per indice in `accessi_incarichi` o come oggetto.
+        Conti e categorie dipendono dall'incarico: con reload=True vengono ricaricati,
+        altrimenti vengono svuotati.
+        '''
+        if isinstance(incarico, int):
+            if not 0 <= incarico < len(self.accessi_incarichi or []):
+                raise ValueError(f'Incarico {incarico} inesistente: disponibili {len(self.accessi_incarichi or [])}')
+            incarico = self.accessi_incarichi[incarico]
+        elif incarico not in (self.accessi_incarichi or []):
+            raise ValueError('Incarico non presente tra quelli del socio')
+
+        self.accesso_incarico_active = incarico
+        self.conti = []
+        self.categorie = []
+        logger.info('Selezionato incarico: %s', incarico.descrizione)
+        if reload and self.anno_esercizio_active is not None:
+            self.load_conti()
+            self.load_categorie()
+
+    def _accesso(self) -> DescrizioneAccesso:
+        if not self.is_authenticated():
+            raise ToolBilancioNoLoginError()
+        if self.accesso_incarico_active is None:
+            raise ToolBilancioNoIncaricoError('Nessun incarico selezionato')
+        return self.accesso_incarico_active
+
+    def _payload_accesso(self) -> dict:
+        '''Payload comune a quasi tutte le chiamate: incarico e anno di esercizio selezionati'''
+        return {
+            **self._accesso().to_payload(),
+            **self.anno_esercizio_active.to_payload(),
+        }
 
     def is_authenticated(self) -> bool:
         if self.token is None:
@@ -140,8 +178,7 @@ class ToolBilancioClient:
             raise ToolBilancioNoLoginError()
 
         payload = {
-            **self.accesso_incarico_active.to_payload(),
-            **self.anno_esercizio_active.to_payload(),
+            **self._payload_accesso(),
             'loadAllByZona': False,
             'contoid': 0,
         }
@@ -166,8 +203,7 @@ class ToolBilancioClient:
             raise ToolBilancioNoLoginError()
 
         payload = {
-            **self.accesso_incarico_active.to_payload(),
-            **self.anno_esercizio_active.to_payload(),
+            **self._payload_accesso(),
         }
 
         categorie_raw = self._get_json('POST', '/vocecassa/categorie', json=payload)
@@ -220,8 +256,7 @@ class ToolBilancioClient:
         payload = {
             'vocecassa': vocebilancio.payload_for_post(),
             'req': {
-                **self.accesso_incarico_active.to_payload(),
-                **self.anno_esercizio_active.to_payload(),
+                **self._payload_accesso(),
                 'contoid': conto.id,
             },
         }
@@ -242,8 +277,7 @@ class ToolBilancioClient:
     def delete_voce(self, voceid: int, debug: bool = False):
         payload = {
             'req': {
-                **self.accesso_incarico_active.to_payload(),
-                **self.anno_esercizio_active.to_payload(),
+                **self._payload_accesso(),
             },
             'voceCassaToDeleteId': voceid,
         }

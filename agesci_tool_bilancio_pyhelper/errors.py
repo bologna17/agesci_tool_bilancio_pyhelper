@@ -13,3 +13,8 @@ class ToolBilancioResponseError(Exception):
 class ToolBilancioLoginError(ToolBilancioHttpError):
     '''Credenziali rifiutate dal servizio'''
     pass
+
+
+class ToolBilancioNoIncaricoError(Exception):
+    '''Nessun incarico selezionato (o l'utente non ne ha)'''
+    pass
