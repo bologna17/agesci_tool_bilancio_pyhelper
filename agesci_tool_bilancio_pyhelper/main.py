@@ -1,5 +1,6 @@
 import json
 import datetime
+import logging
 from typing import Optional, Union
 
 import requests
@@ -21,6 +22,8 @@ from .types import DescrizioneAccesso
 
 
 API_BASE_URL = 'https://bilancio.agesci.it/api'
+logger = logging.getLogger(__name__)
+
 DEFAULT_TIMEOUT = 30
 '''Timeout in secondi per ogni richiesta HTTP'''
 
@@ -77,7 +80,7 @@ class ToolBilancioClient:
             self.token, options={"verify_signature": False})
         self.token_expires_at = datetime.datetime.fromtimestamp(decoded_token.get("exp"))
         self.session.headers['Authorization'] = f'Bearer {self.token}'
-        print(f'Login OK! Token=(lunghezza {len(self.token)} caratteri) Scadenza={self.token_expires_at}')
+        logger.info('Login riuscito, token valido fino a %s', self.token_expires_at)
 
         # Dati socio
         main_tipo_incarico = data['userInfo']['tipoIncarico']
@@ -95,14 +98,14 @@ class ToolBilancioClient:
             self.accessi_incarichi.append(accesso)
 
         if not self.accessi_incarichi:
-            print('Nessun accesso/incarico disponibile')
+            logger.warning('Nessun accesso/incarico disponibile')
 
         if not self.accesso_incarico_active:
             self.accesso_incarico_active = self.accessi_incarichi[0]
 
-        print(
-            f'Trovati {len(self.accessi_incarichi)} incarichi/accessi autorizzati: '
-            f'Scelto come attivo {self.accesso_incarico_active}'
+        logger.info(
+            'Trovati %d incarichi/accessi autorizzati, scelto come attivo: %s',
+            len(self.accessi_incarichi), self.accesso_incarico_active,
         )
 
     def is_authenticated(self) -> bool:
@@ -127,9 +130,10 @@ class ToolBilancioClient:
             if obj.start < local_now < obj.end:
                 self.anno_esercizio_active = obj
 
-        print(f'Trovati {len(anni_esercizio)} anni rendiconto, {len(self.anni_esercizio)} in corso:')
-        for obj in self.anni_esercizio:
-            print(obj)
+        logger.info(
+            'Trovati %d anni rendiconto, %d in corso: %s',
+            len(anni_esercizio), len(self.anni_esercizio), self.anni_esercizio,
+        )
 
     def load_conti(self):
         if not self.is_authenticated():
@@ -149,13 +153,13 @@ class ToolBilancioClient:
             conto_obj = ContoCassa.from_payload(obj_raw)
 
             if not conto_obj.is_active(self.anno_esercizio_active.id):
-                print(f'Ignorato conto {conto_obj}')
+                logger.debug('Ignorato conto non attivo %s', conto_obj)
                 continue
 
             self.conti.append(conto_obj)
-            print(f'Trovato conto attivo {conto_obj} ({len(self.conti)})')
+            logger.debug('Trovato conto attivo %s', conto_obj)
 
-        print(f'Trovati {len(self.conti)} conti/casse attive')
+        logger.info('Trovati %d conti/casse attive', len(self.conti))
 
     def load_categorie(self):
         if not self.is_authenticated():
@@ -169,7 +173,7 @@ class ToolBilancioClient:
         categorie_raw = self._get_json('POST', '/vocecassa/categorie', json=payload)
         self.categorie = list(map(Categoria.from_payload, categorie_raw))
 
-        print(f'Trovati {len(self.categorie)} categorie')
+        logger.info('Trovate %d categorie', len(self.categorie))
 
     def get_conti_by_params(
         self,
@@ -221,18 +225,17 @@ class ToolBilancioClient:
                 'contoid': conto.id,
             },
         }
-        if debug:
-            print('Invio payload:', json.dumps(payload))
+        log_payload = logger.info if debug else logger.debug
+        log_payload('Invio payload: %s', json.dumps(payload))
 
         voce_raw = self._get_json('POST', '/vocecassa/save', json=payload)
-        if debug:
-            print('Ricevuto payload', json.dumps(voce_raw))
+        log_payload('Ricevuto payload: %s', json.dumps(voce_raw))
 
         try:
             inserted_voce = VoceBilancio.from_payload(voce_raw, self.conti, self.categorie)
-        except Exception:
-            print(f'POST di voce potrebbe essere fallito, parsing non riuscito:\n{json.dumps(voce_raw, indent=1)}')
-            raise ToolBilancioResponseError('Parsing riposta fallito')
+        except Exception as e:
+            logger.warning('POST di voce potrebbe essere fallito, parsing non riuscito: %s', json.dumps(voce_raw))
+            raise ToolBilancioResponseError('Parsing risposta fallito') from e
 
         return inserted_voce
 
@@ -245,17 +248,15 @@ class ToolBilancioClient:
             'voceCassaToDeleteId': voceid,
         }
 
-        if debug:
-            print('Invio payload:', json.dumps(payload))
+        log_payload = logger.info if debug else logger.debug
+        log_payload('Invio payload: %s', json.dumps(payload))
 
         response = self._request('POST', '/vocecassa/delete', json=payload)
         self._check_status(response, f'Eliminazione voce {voceid}')
+        log_payload('Ricevuto payload: %s', response.text)
         if response.text.strip() != str(voceid):
-            print(f'POST per eliminazione di {voceid} potrebbe essere fallito:', response.text)
+            logger.warning('POST per eliminazione di %s potrebbe essere fallito: %s', voceid, response.text)
             raise ToolBilancioResponseError('Risposta delete voce non gestita')
-
-        if debug:
-            print('Ricevuto payload', response.text)
 
     def request(self, method: str, url_end: str, *args, **kwargs) -> requests.Response:
         '''Richiesta generica verso l'API; non controlla lo status della risposta.'''

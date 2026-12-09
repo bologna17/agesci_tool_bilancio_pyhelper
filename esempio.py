@@ -1,5 +1,6 @@
 import csv
 import datetime
+import logging
 import time
 import sys
 
@@ -13,6 +14,9 @@ from agesci_tool_bilancio_pyhelper import ROME
 # Importo codice censimento e password da un file locale
 from local import CODICE_SOCIO
 from local import BUONASTRADA_PASSWORD
+
+# Mostra i messaggi informativi del modulo (login, conti, categorie trovate...)
+logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
 
 # Creo l'istanza, faccio login e carico le informazioni generali
 client = ToolBilancioClient(CODICE_SOCIO, BUONASTRADA_PASSWORD)
