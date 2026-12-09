@@ -408,12 +408,15 @@ class ToolBilancioClient:
         data_a: Union[None, datetime.date, datetime.datetime] = None,
         categoria: Union[None, int, Categoria] = None,
         tipo: Optional[str] = None,
+        includi_saldi_calcolati: bool = False,
     ) -> list[VoceBilancio]:
         '''
         Voci di prima nota dell'anno di esercizio e dell'incarico selezionati, ordinate per data.
 
         Filtri facoltativi: conto (id o oggetto), intervallo di date di operazione (estremi inclusi,
         confrontati come date in ora italiana), categoria (id o oggetto), tipo ('entrata' o 'uscita').
+        Le righe "Saldo Iniziale Calcolato" (id 0, generate dal servizio) sono escluse, a meno di
+        includi_saldi_calcolati=True.
         Il servizio filtra solo per conto: gli altri filtri sono applicati sul risultato.
         '''
         if tipo not in (None, 'entrata', 'uscita'):
@@ -439,6 +442,8 @@ class ToolBilancioClient:
                     f'Elenco voci: voce non interpretabile ({type(e).__name__}: {e})') from e
 
         def filtro(voce: VoceBilancio) -> bool:
+            if voce.is_saldo_calcolato and not includi_saldi_calcolati:
+                return False
             giorno = voce.data_operazione.astimezone(ROME).date() if voce.data_operazione else None
             if data_da is not None and (giorno is None or giorno < data_da):
                 return False

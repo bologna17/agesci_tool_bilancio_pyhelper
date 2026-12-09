@@ -444,6 +444,11 @@ class VoceBilancio:
         )
 
     @property
+    def is_saldo_calcolato(self) -> bool:
+        '''Riga "Saldo Iniziale Calcolato" generata dal servizio (id 0): non è una voce vera'''
+        return self.id == 0
+
+    @property
     def is_entrata(self) -> bool:
         return self.dati_entrata is not None and bool(self.dati_entrata.importo)
 

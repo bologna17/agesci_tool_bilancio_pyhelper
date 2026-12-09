@@ -12,6 +12,7 @@ VOCI = [
     voce(1, '2026-10-15', entrata=120.0, idcategoria=10, descrizione='censimenti'),
     voce(2, '2026-11-20', idconto=238, uscita=45.5, idcategoria=11, descrizione='bolletta'),
     voce(4, '2026-12-05', entrata=0.01, descrizione='TEST'),
+    {**voce(0, '2026-10-01', entrata=261.1, descrizione='Saldo Iniziale Calcolato'), 'is_saldoiniziale': True},
 ]
 
 
@@ -83,3 +84,10 @@ def test_voce_non_interpretabile(api_base):
     c.login_and_load()
     with pytest.raises(ToolBilancioResponseError, match='idconto'):
         c.list_voci()
+
+
+def test_saldi_calcolati(client):
+    assert 0 not in ids(client.list_voci())
+    voci = client.list_voci(includi_saldi_calcolati=True)
+    assert ids(voci) == [0, 1, 2, 3, 4]
+    assert voci[0].is_saldo_calcolato and not voci[1].is_saldo_calcolato
