@@ -457,10 +457,59 @@ class ToolBilancioClient:
         logger.info('Trovate %d voci (%d prima dei filtri)', len(risultato), len(voci))
         return risultato
 
-    def post_voce(self, vocebilancio: VoceBilancio, debug: bool = False):
+    def valida_voce(self, voce: VoceBilancio) -> TipoVoce:
+        '''
+        Controlla una nuova voce prima dell'invio, con le regole dell'app web e qualche verifica
+        in più; solleva ValueError con un messaggio comprensibile. Ritorna il tipo della voce.
+        '''
+        accesso = self._accesso()
+        anno = self.anno_esercizio_active
+        if anno is None:
+            raise ToolBilancioNoAnnoError('Nessun anno di esercizio selezionato')
+        if accesso.sola_lettura:
+            raise ValueError(f"L'incarico \"{accesso.descrizione}\" è in sola lettura")
+        if voce.id is not None:
+            raise ValueError('La voce ha già un id: post_voce serve solo per inserire voci nuove')
+        if voce.conto is None:
+            raise ValueError('La voce deve avere un conto')
+        if voce.conto.id not in {c.id for c in self.conti}:
+            raise ValueError(f'Il conto "{voce.conto.label}" non è tra i conti attivi di incarico e anno selezionati')
+        if voce.categoria is not None and voce.categoria.id not in {c.id for c in self.categorie}:
+            raise ValueError(f'La categoria "{voce.categoria.label}" non è tra quelle disponibili')
+
+        entrata = voce.dati_entrata if voce.dati_entrata and voce.dati_entrata.importo else None
+        uscita = voce.dati_uscita if voce.dati_uscita and voce.dati_uscita.importo else None
+        if (entrata is None) == (uscita is None):
+            raise ValueError("La voce deve essere un'entrata oppure un'uscita, con importo diverso da 0")
+        verso, dettagli = ('entrata', entrata) if entrata else ('uscita', uscita)
+
+        tipi = {t.id: t for t in self.get_tipi_voce(verso)}
+        if dettagli.idtipo not in tipi:
+            raise ValueError(
+                f'Il tipo {dettagli.idtipo} non è un tipo di {verso} valido per incarico e anno selezionati')
+
+        if voce.data_operazione is None:
+            raise ValueError('Manca la data operazione')
+        data = voce.data_operazione
+        if data.tzinfo is None:
+            data = ROME.localize(data)
+        if not anno.start <= data <= anno.end:
+            raise ValueError(f'La data {data:%d/%m/%Y} è fuori dall\'anno di esercizio {anno.longlabel}')
+        if not anno.modificabile:
+            raise ValueError(f"L'anno di esercizio {anno.longlabel} non è più modificabile")
+        if self.is_anno_bloccato():
+            raise ValueError(f"L'anno di esercizio {anno.longlabel} è bloccato sul servizio")
+        return tipi[dettagli.idtipo]
+
+    def post_voce(self, vocebilancio: VoceBilancio, debug: bool = False, valida: bool = True):
+        '''
+        Inserisce una nuova voce. Con valida=True (predefinito) la voce viene prima controllata con
+        valida_voce() e la descrizione del tipo viene compilata come fa l'app web.
+        '''
         conto = vocebilancio.conto
         if conto is None:
             raise ValueError('La voce deve avere un conto')
+        tipo = self.valida_voce(vocebilancio) if valida else None
 
         payload = {
             'vocecassa': vocebilancio.payload_for_post(),
@@ -469,6 +518,11 @@ class ToolBilancioClient:
                 'contoid': conto.id,
             },
         }
+        if tipo is not None:
+            prefisso = 'e' if tipo.verso == 'entrata' else 'u'
+            payload['vocecassa'][f'{prefisso}_descrizionetipo'] = (
+                payload['vocecassa'].get(f'{prefisso}_descrizionetipo') or tipo.label)
+
         log_payload = logger.info if debug else logger.debug
         log_payload('Invio payload: %s', json.dumps(payload))
 

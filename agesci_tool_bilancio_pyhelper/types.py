@@ -466,7 +466,7 @@ class VoceBilancio:
             "idconto": self.conto.id,
             "conto": self.conto.label,
             "descrizione": self.descrizione,
-            "idcategoria": self.categoria.id,
+            "idcategoria": self.categoria.id if self.categoria else None,
             "data_operazione": self.data_operazione.isoformat(),
             "unita_codice": self.unita_codice,
             "unita_nome": self.unita_nome,
