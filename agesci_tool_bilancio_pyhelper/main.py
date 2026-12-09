@@ -8,11 +8,11 @@ import jwt
 
 from .errors import ToolBilancioHttpError
 from .errors import ToolBilancioLoginError
+from .errors import ToolBilancioNoAnnoError
 from .errors import ToolBilancioNoIncaricoError
 from .errors import ToolBilancioNoLoginError
 from .errors import ToolBilancioResponseError
 
-from .utils import ROME
 
 from .types import AnnoEsercizio
 from .types import VoceBilancio
@@ -55,6 +55,9 @@ class ToolBilancioClient:
         self.login()
         # Inizializzazione "rendiconti"(ovvero anni esercizio bilancio)
         self.load_anni_esercizio()
+        if self.anno_esercizio_active is None or self.accesso_incarico_active is None:
+            logger.warning('Anno di esercizio o incarico non selezionato: conti e categorie non caricati')
+            return
         # Inizializzazione conti(casse/banche)
         self.load_conti()
         # Inizializzazione categorie
@@ -141,8 +144,11 @@ class ToolBilancioClient:
 
     def _payload_accesso(self) -> dict:
         '''Payload comune a quasi tutte le chiamate: incarico e anno di esercizio selezionati'''
+        accesso = self._accesso()
+        if self.anno_esercizio_active is None:
+            raise ToolBilancioNoAnnoError('Nessun anno di esercizio selezionato')
         return {
-            **self._accesso().to_payload(),
+            **accesso.to_payload(),
             **self.anno_esercizio_active.to_payload(),
         }
 
@@ -156,22 +162,53 @@ class ToolBilancioClient:
         if not self.is_authenticated():
             raise ToolBilancioNoLoginError()
 
-        anni_esercizio = self._get_json('GET', '/rendiconto/list')
+        anni_raw = self._get_json('GET', '/rendiconto/list')
+        self.anni_esercizio = [AnnoEsercizio.from_payload_item(obj_raw) for obj_raw in anni_raw]
 
-        local_now = datetime.datetime.now(ROME)
-        self.anni_esercizio = []
-        for obj_raw in anni_esercizio:
-            obj = AnnoEsercizio.from_payload_item(obj_raw)
-            if obj.start > local_now or obj.edit_until < local_now:
-                continue
-            self.anni_esercizio.append(obj)
-            if obj.start < local_now < obj.end:
-                self.anno_esercizio_active = obj
+        # Mantiene l'anno già selezionato se esiste ancora, altrimenti sceglie quello predefinito
+        id_attivo = self.anno_esercizio_active.id if self.anno_esercizio_active else None
+        self.anno_esercizio_active = (
+            next((a for a in self.anni_esercizio if a.id == id_attivo), None)
+            or self._anno_predefinito()
+        )
 
         logger.info(
-            'Trovati %d anni rendiconto, %d in corso: %s',
-            len(anni_esercizio), len(self.anni_esercizio), self.anni_esercizio,
+            'Trovati %d anni di esercizio, %d modificabili; selezionato: %s',
+            len(self.anni_esercizio), sum(a.modificabile for a in self.anni_esercizio),
+            self.anno_esercizio_active,
         )
+        if self.anno_esercizio_active is None:
+            logger.warning('Nessun anno di esercizio in corso o modificabile: selezionarne uno')
+
+    def _anno_predefinito(self) -> Optional[AnnoEsercizio]:
+        '''L'anno in corso; altrimenti il più recente ancora modificabile'''
+        in_corso = next((a for a in self.anni_esercizio if a.in_corso), None)
+        if in_corso:
+            return in_corso
+        modificabili = [a for a in self.anni_esercizio if a.modificabile]
+        return max(modificabili, key=lambda a: a.start) if modificabili else None
+
+    def select_anno_esercizio(self, anno: Union[int, AnnoEsercizio], reload: bool = True):
+        '''
+        Seleziona l'anno di esercizio, per id (rendicontoid) o come oggetto.
+        Conti e categorie dipendono dall'anno: con reload=True vengono ricaricati,
+        altrimenti vengono svuotati.
+        '''
+        if isinstance(anno, int):
+            trovato = next((a for a in self.anni_esercizio if a.id == anno), None)
+            if trovato is None:
+                raise ValueError(f'Anno di esercizio {anno} inesistente')
+            anno = trovato
+        elif anno not in self.anni_esercizio:
+            raise ValueError('Anno di esercizio non presente nella lista caricata')
+
+        self.anno_esercizio_active = anno
+        self.conti = []
+        self.categorie = []
+        logger.info('Selezionato anno di esercizio: %s', anno)
+        if reload and self.accesso_incarico_active is not None:
+            self.load_conti()
+            self.load_categorie()
 
     def load_conti(self):
         if not self.is_authenticated():
@@ -189,7 +226,7 @@ class ToolBilancioClient:
         for obj_raw in conti_raw:
             conto_obj = ContoCassa.from_payload(obj_raw)
 
-            if not conto_obj.is_active(self.anno_esercizio_active.id):
+            if not conto_obj.is_active(payload['rendicontoid']):
                 logger.debug('Ignorato conto non attivo %s', conto_obj)
                 continue
 

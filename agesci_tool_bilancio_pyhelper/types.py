@@ -124,6 +124,17 @@ class AnnoEsercizio():
             'rendicontoid': self.id,
         }
 
+    @property
+    def in_corso(self) -> bool:
+        '''True se oggi è compreso tra inizio e fine dell'anno di esercizio'''
+        return self.start <= datetime.datetime.now(ROME) <= self.end
+
+    @property
+    def modificabile(self) -> bool:
+        '''True se l'anno è già iniziato e la data limite per le modifiche non è passata'''
+        now = datetime.datetime.now(ROME)
+        return self.start <= now and (self.edit_until is None or now <= self.edit_until)
+
 
 @dataclass(slots=True)
 class ContoCassa:

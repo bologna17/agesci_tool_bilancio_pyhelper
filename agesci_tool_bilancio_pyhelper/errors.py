@@ -18,3 +18,8 @@ class ToolBilancioLoginError(ToolBilancioHttpError):
 class ToolBilancioNoIncaricoError(Exception):
     '''Nessun incarico selezionato (o l'utente non ne ha)'''
     pass
+
+
+class ToolBilancioNoAnnoError(Exception):
+    '''Nessun anno di esercizio selezionato (es. nessuno in corso)'''
+    pass
