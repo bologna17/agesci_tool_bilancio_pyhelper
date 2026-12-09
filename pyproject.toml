@@ -16,8 +16,14 @@ dependencies = [
     "pytz>=2024.1",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest>=8", "responses>=0.25", "flake8>=7"]
+
 [project.urls]
 Homepage = "https://github.com/Agno94/agesci_tool_bilancio_pyhelper"
 
 [tool.setuptools]
 packages = ["agesci_tool_bilancio_pyhelper"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

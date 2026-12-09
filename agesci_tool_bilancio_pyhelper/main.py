@@ -6,6 +6,7 @@ import requests
 import jwt
 
 from .errors import ToolBilancioHttpError
+from .errors import ToolBilancioLoginError
 from .errors import ToolBilancioNoLoginError
 from .errors import ToolBilancioResponseError
 
@@ -20,13 +21,16 @@ from .types import DescrizioneAccesso
 
 
 API_BASE_URL = 'https://bilancio.agesci.it/api'
+DEFAULT_TIMEOUT = 30
+'''Timeout in secondi per ogni richiesta HTTP'''
 
 
 class ToolBilancioClient:
 
-    def __init__(self, usercode: str, password: str):
+    def __init__(self, usercode: str, password: str, timeout: float = DEFAULT_TIMEOUT):
         # requests.Session per non settare ogni volta gli headers
         self.session = requests.Session()
+        self.timeout = timeout
         # Info login, inizializzate a none
         self.usercode = usercode
         self.password = password
@@ -54,29 +58,25 @@ class ToolBilancioClient:
         self.load_categorie()
 
     def login(self):
-        url = f'{API_BASE_URL}/login'
+        self.session.headers.pop('Authorization', None)
+        response = self._request('POST', '/login', json={
+            "username": self.usercode,
+            "password": self.password,
+        })
 
-        try:
-            response = requests.post(url, json={
-                "username": self.usercode,
-                "password": self.password,
-            })
-        except requests.exceptions.RequestException as e:
-            print(f"Errore nella richiesta: {e}")
-
-        if response.status_code != 200 or \
-                not response.headers.get('Content-Type').startswith('application/json'):
-            print(f'Errore Login: {response.status_code=} {response.text=}')
-            raise ToolBilancioHttpError('Login error')
-
-        data = response.json()
+        if response.status_code in (400, 401, 403):
+            raise ToolBilancioLoginError(f'Login rifiutato (HTTP {response.status_code})')
+        self._check_status(response, 'Login')
+        data = self._json(response, 'Login')
+        if not isinstance(data, dict) or not data.get('accessToken'):
+            raise ToolBilancioLoginError('Login rifiutato: risposta senza token')
 
         # Salva il token JWT
         self.token = data.get("accessToken")
         decoded_token = jwt.decode(
             self.token, options={"verify_signature": False})
         self.token_expires_at = datetime.datetime.fromtimestamp(decoded_token.get("exp"))
-        self.session.headers = {'Authorization': f'Bearer {self.token}'}
+        self.session.headers['Authorization'] = f'Bearer {self.token}'
         print(f'Login OK! Token=(lunghezza {len(self.token)} caratteri) Scadenza={self.token_expires_at}')
 
         # Dati socio
@@ -115,8 +115,7 @@ class ToolBilancioClient:
         if not self.is_authenticated():
             raise ToolBilancioNoLoginError()
 
-        response = self.session.get(f'{API_BASE_URL}/rendiconto/list')
-        anni_esercizio = response.json()
+        anni_esercizio = self._get_json('GET', '/rendiconto/list')
 
         local_now = datetime.datetime.now(ROME)
         self.anni_esercizio = []
@@ -143,11 +142,7 @@ class ToolBilancioClient:
             'contoid': 0,
         }
 
-        response = self.session.post(
-            url=f'{API_BASE_URL}/conto/listbyparams',
-            json=payload
-        )
-        conti_raw = response.json()
+        conti_raw = self._get_json('POST', '/conto/listbyparams', json=payload)
 
         self.conti = []
         for obj_raw in conti_raw:
@@ -171,11 +166,7 @@ class ToolBilancioClient:
             **self.anno_esercizio_active.to_payload(),
         }
 
-        response = self.session.post(
-            url=f'{API_BASE_URL}/vocecassa/categorie',
-            json=payload
-        )
-        categorie_raw = response.json()
+        categorie_raw = self._get_json('POST', '/vocecassa/categorie', json=payload)
         self.categorie = list(map(Categoria.from_payload, categorie_raw))
 
         print(f'Trovati {len(self.categorie)} categorie')
@@ -233,15 +224,7 @@ class ToolBilancioClient:
         if debug:
             print('Invio payload:', json.dumps(payload))
 
-        response = self.session.post(
-            url=f'{API_BASE_URL}/vocecassa/save',
-            json=payload,
-        )
-        try:
-            voce_raw = response.json()
-        except json.JSONDecodeError as e:
-            print(f'Error {e} per risposta {response}: {response.text}')
-            raise RuntimeError('Cannot decode json') from e
+        voce_raw = self._get_json('POST', '/vocecassa/save', json=payload)
         if debug:
             print('Ricevuto payload', json.dumps(voce_raw))
 
@@ -265,14 +248,8 @@ class ToolBilancioClient:
         if debug:
             print('Invio payload:', json.dumps(payload))
 
-        response = self.session.post(
-            url=f'{API_BASE_URL}/vocecassa/delete',
-            json=payload,
-        )
-
-        if response.status_code != 200:
-            print(f'POST per eliminazione di {voceid}: HTTP status code = {response.status_code}')
-            raise ToolBilancioHttpError('Errore HTTP in delete voce')
+        response = self._request('POST', '/vocecassa/delete', json=payload)
+        self._check_status(response, f'Eliminazione voce {voceid}')
         if response.text.strip() != str(voceid):
             print(f'POST per eliminazione di {voceid} potrebbe essere fallito:', response.text)
             raise ToolBilancioResponseError('Risposta delete voce non gestita')
@@ -281,5 +258,33 @@ class ToolBilancioClient:
             print('Ricevuto payload', response.text)
 
     def request(self, method: str, url_end: str, *args, **kwargs) -> requests.Response:
-        url = f'{API_BASE_URL}{url_end}'
-        return self.session.request(method, url, *args, **kwargs)
+        '''Richiesta generica verso l'API; non controlla lo status della risposta.'''
+        return self._request(method, url_end, *args, **kwargs)
+
+    # Helper HTTP
+
+    def _request(self, method: str, path: str, *args, **kwargs) -> requests.Response:
+        '''Esegue una richiesta con timeout; gli errori di rete diventano ToolBilancioHttpError.'''
+        kwargs.setdefault('timeout', self.timeout)
+        try:
+            return self.session.request(method, f'{API_BASE_URL}{path}', *args, **kwargs)
+        except requests.exceptions.RequestException as e:
+            raise ToolBilancioHttpError(f'Errore di rete in {method} {path}: {type(e).__name__}') from e
+
+    @staticmethod
+    def _check_status(response: requests.Response, operazione: str):
+        if response.status_code != 200:
+            raise ToolBilancioHttpError(f'{operazione}: HTTP {response.status_code}')
+
+    @staticmethod
+    def _json(response: requests.Response, operazione: str):
+        try:
+            return response.json()
+        except ValueError as e:
+            raise ToolBilancioResponseError(f'{operazione}: risposta non in formato JSON') from e
+
+    def _get_json(self, method: str, path: str, **kwargs):
+        '''Richiesta che deve rispondere 200 con JSON; ritorna il JSON decodificato.'''
+        response = self._request(method, path, **kwargs)
+        self._check_status(response, f'{method} {path}')
+        return self._json(response, f'{method} {path}')

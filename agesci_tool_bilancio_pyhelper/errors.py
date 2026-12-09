@@ -8,3 +8,8 @@ class ToolBilancioNoLoginError(Exception):
 
 class ToolBilancioResponseError(Exception):
     pass
+
+
+class ToolBilancioLoginError(ToolBilancioHttpError):
+    '''Credenziali rifiutate dal servizio'''
+    pass
