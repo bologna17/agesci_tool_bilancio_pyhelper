@@ -2,7 +2,8 @@
 Verifica dal vivo, SOLO LETTURE, dell'API di Tool Bilancio.
 
 Fa login, poi legge incarichi, anni di esercizio, tipi di conto, conti,
-categorie e ultime voci, e stampa un resoconto da incollare.
+categorie, ultime voci, tipi di entrata/uscita e stato di blocco dell'anno,
+e stampa un resoconto da incollare.
 Non stampa mai password né token. Non esegue alcuna scrittura.
 
 Credenziali da variabili d'ambiente (se mancano e c'è un terminale, le chiede):
@@ -137,10 +138,10 @@ def main():
             print(f'[{i}] parsing fallito: {type(e).__name__}: {e}; chiavi {sorted(raw)}')
             continue
         accessi.append(acc)
-        print(f'[{i}] tipoIncarico={acc.tipoIncarico} accessoTipo={acc.accessoTipo} '
-              f'unità={acc.codiceUnita} gruppo={acc.nomeGruppo!r} zona={acc.nomeZona!r}')
+        print(f'[{i}] {acc.descrizione} (tipoIncarico={acc.tipoIncarico} accessoTipo={acc.accessoTipo} '
+              f'unità={acc.codiceUnita}){" [sola lettura]" if acc.sola_lettura else ""}')
     if incarichi_raw:
-        print(f'Chiavi di un incarico: {sorted(incarichi_raw[0])}; di "dati": {sorted(incarichi_raw[0].get("dati") or {})}')
+        print(f'Chiavi di un incarico: {sorted(incarichi_raw[0])}')
     if not accessi:
         sys.exit('Nessun incarico utilizzabile.')
 
@@ -148,8 +149,8 @@ def main():
     if scelta is not None:
         accesso = accessi[int(scelta)]
     else:  # stessa logica della libreria: preferisce l'incarico di gruppo
-        accesso = next((a for a in reversed(accessi) if a.codiceUnita is None), accessi[0])
-    print(f'Uso incarico: tipoIncarico={accesso.tipoIncarico} unità={accesso.codiceUnita}')
+        accesso = next((a for a in accessi if not a.sola_lettura), accessi[0])
+    print(f'Uso incarico: {accesso.descrizione}')
 
     # ---------------------------------------------------------------- anni
     titolo('Anni di esercizio')
@@ -220,7 +221,8 @@ def main():
     titolo('Voci (/vocecassa/listbyparams, tutti i conti)')
     voci_raw = json_o_none(api.call('POST', '/vocecassa/listbyparams', json={**base, 'contoid': 0})) or []
     if not isinstance(voci_raw, list):
-        print(f'Risposta inattesa di tipo {type(voci_raw).__name__}: chiavi {sorted(voci_raw) if isinstance(voci_raw, dict) else "-"}')
+        chiavi = sorted(voci_raw) if isinstance(voci_raw, dict) else '-'
+        print(f'Risposta inattesa di tipo {type(voci_raw).__name__}: chiavi {chiavi}')
         voci_raw = []
     print(f'{len(voci_raw)} voci restituite')
     voci, errori = [], 0
@@ -262,6 +264,44 @@ def main():
             if raw.get(f'{pref}_idtipo') is not None:
                 visti[raw[f'{pref}_idtipo']] = (raw.get(f'{pref}_codicetipo'), raw.get(f'{pref}_descrizionetipo'))
         print(f'{nome}: ' + ('; '.join(f'{k}={c} {d}' for k, (c, d) in sorted(visti.items())) or 'nessuno'))
+
+    con_categoria = sum(1 for raw in voci_raw if raw.get('idcategoria') is not None)
+    risolte = sum(1 for v in voci if v.categoria is not None)
+    print(f'Voci con idcategoria: {con_categoria}, collegate a una categoria caricata: {risolte}')
+
+    # ------------------------------------------------- tipi entrata/uscita
+    id_visti = {
+        'entrata': {raw['e_idtipo'] for raw in voci_raw if raw.get('e_idtipo') is not None},
+        'uscita': {raw['u_idtipo'] for raw in voci_raw if raw.get('u_idtipo') is not None},
+    }
+    for verso, all_ in (('entrata', 'false'), ('uscita', 'false'), ('entrata', 'true')):
+        titolo(f'Tipi di {verso} (/vocecassa/tipi_{verso}, all={all_})')
+        tipi = json_o_none(api.call('GET', f'/vocecassa/tipi_{verso}',
+                                    params={'all': all_, 'rendicontoId': anno.id}))
+        if not isinstance(tipi, list):
+            print(f'Risposta inattesa: {str(tipi)[:300]}')
+            continue
+        print(f'{len(tipi)} tipi')
+        if not tipi:
+            continue
+        print(f'Chiavi di un tipo: {sorted(tipi[0])}')
+        ministero = [t for t in tipi if t.get('voceMinisteroId') is None]
+        scout = [t for t in tipi if t.get('voceMinisteroId') is not None]
+        gz = sorted({str(t.get('gruppoZona')) for t in tipi})
+        print(f'Voci ministero (voceMinisteroId nullo): {len(ministero)}; '
+              f'voci scout: {len(scout)}; valori di gruppoZona: {gz}')
+        for nome, gruppo in (('ministero', ministero), ('scout', scout)):
+            for t in gruppo[:4]:
+                altri = {k: v for k, v in t.items() if k not in ('label', 'nome')}
+                print(f'  {nome}: {altri} label={str(t.get("label"))[:70]!r}')
+        valori = {t.get('value') for t in tipi}
+        mancanti = sorted(id_visti[verso] - valori)
+        print(f'Id usati nelle voci e assenti da questo elenco: {mancanti or "nessuno"}')
+
+    # ------------------------------------------------------ anno bloccato?
+    titolo('Anno bloccato (/rendiconto/checkifnoteditable)')
+    resp = api.call('POST', '/rendiconto/checkifnoteditable', json={**base, 'contoid': 0})
+    print(f'Risposta: {resp.text[:200]!r}')
 
     titolo('Fine')
     print(f'{api.chiamate} chiamate, nessuna scrittura.')
