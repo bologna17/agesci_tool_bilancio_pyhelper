@@ -20,6 +20,8 @@ from .types import Categoria
 from .types import ContoCassa
 from .types import DescrizioneAccesso
 
+from .utils import ROME
+
 
 API_BASE_URL = 'https://bilancio.agesci.it/api'
 logger = logging.getLogger(__name__)
@@ -332,6 +334,62 @@ class ToolBilancioClient:
             return True
 
         return next(filter(filtro, self.categorie), None)
+
+    def list_voci(
+        self,
+        conto: Union[None, int, ContoCassa] = None,
+        data_da: Union[None, datetime.date, datetime.datetime] = None,
+        data_a: Union[None, datetime.date, datetime.datetime] = None,
+        categoria: Union[None, int, Categoria] = None,
+        tipo: Optional[str] = None,
+    ) -> list[VoceBilancio]:
+        '''
+        Voci di prima nota dell'anno di esercizio e dell'incarico selezionati, ordinate per data.
+
+        Filtri facoltativi: conto (id o oggetto), intervallo di date di operazione (estremi inclusi,
+        confrontati come date in ora italiana), categoria (id o oggetto), tipo ('entrata' o 'uscita').
+        Il servizio filtra solo per conto: gli altri filtri sono applicati sul risultato.
+        '''
+        if tipo not in (None, 'entrata', 'uscita'):
+            raise ValueError("tipo deve essere 'entrata', 'uscita' o None")
+        contoid = conto.id if isinstance(conto, ContoCassa) else (conto or 0)
+        categoriaid = categoria.id if isinstance(categoria, Categoria) else categoria
+        if isinstance(data_da, datetime.datetime):
+            data_da = data_da.astimezone(ROME).date() if data_da.tzinfo else data_da.date()
+        if isinstance(data_a, datetime.datetime):
+            data_a = data_a.astimezone(ROME).date() if data_a.tzinfo else data_a.date()
+
+        payload = {**self._payload_accesso(), 'contoid': contoid}
+        voci_raw = self._get_json('POST', '/vocecassa/listbyparams', json=payload)
+        if not isinstance(voci_raw, list):
+            raise ToolBilancioResponseError('Elenco voci: formato della risposta inatteso')
+
+        voci = []
+        for raw in voci_raw:
+            try:
+                voci.append(VoceBilancio.from_payload(raw, self.conti, self.categorie))
+            except (KeyError, TypeError, ValueError) as e:
+                raise ToolBilancioResponseError(
+                    f'Elenco voci: voce non interpretabile ({type(e).__name__}: {e})') from e
+
+        def filtro(voce: VoceBilancio) -> bool:
+            giorno = voce.data_operazione.astimezone(ROME).date() if voce.data_operazione else None
+            if data_da is not None and (giorno is None or giorno < data_da):
+                return False
+            if data_a is not None and (giorno is None or giorno > data_a):
+                return False
+            if categoriaid is not None and (voce.categoria is None or voce.categoria.id != categoriaid):
+                return False
+            if tipo == 'entrata' and not voce.is_entrata:
+                return False
+            if tipo == 'uscita' and not voce.is_uscita:
+                return False
+            return True
+
+        minimo = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        risultato = sorted(filter(filtro, voci), key=lambda v: (v.data_operazione or minimo, v.id or 0))
+        logger.info('Trovate %d voci (%d prima dei filtri)', len(risultato), len(voci))
+        return risultato
 
     def post_voce(self, vocebilancio: VoceBilancio, debug: bool = False):
         conto = vocebilancio.conto

@@ -385,6 +385,21 @@ class VoceBilancio:
             conto_no_longer_active=raw_payload.get('conto_no_longer_active'),
         )
 
+    @property
+    def is_entrata(self) -> bool:
+        return self.dati_entrata is not None and bool(self.dati_entrata.importo)
+
+    @property
+    def is_uscita(self) -> bool:
+        return self.dati_uscita is not None and bool(self.dati_uscita.importo)
+
+    @property
+    def importo(self) -> float:
+        '''Importo con segno: positivo per le entrate, negativo per le uscite'''
+        entrata = self.dati_entrata.importo if self.dati_entrata and self.dati_entrata.importo else 0
+        uscita = self.dati_uscita.importo if self.dati_uscita and self.dati_uscita.importo else 0
+        return entrata - uscita
+
     def payload_for_post(self) -> dict:
         payload_entrata = DettagliVoce.to_prefixed_dict('e', self.dati_entrata)
         payload_uscita = DettagliVoce.to_prefixed_dict('u', self.dati_uscita)
