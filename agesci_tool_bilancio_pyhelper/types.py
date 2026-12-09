@@ -94,7 +94,7 @@ class DescrizioneAccesso:
 
     @property
     def descrizione(self) -> str:
-        '''Descrizione leggibile, es. "Capo gruppo - BOLOGNA 17"'''
+        '''Descrizione leggibile, es. "Capo gruppo - CITTÀ 1"'''
         parti = [self.nome_accesso]
         if self.codiceUnita:
             parti.append(self.codiceUnita)
