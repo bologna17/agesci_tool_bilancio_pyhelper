@@ -11,7 +11,6 @@ from .errors import ToolBilancioLoginError
 from .errors import ToolBilancioNoLoginError
 from .errors import ToolBilancioResponseError
 
-from .utils import utcnow
 from .utils import ROME
 
 from .types import AnnoEsercizio
@@ -78,7 +77,8 @@ class ToolBilancioClient:
         self.token = data.get("accessToken")
         decoded_token = jwt.decode(
             self.token, options={"verify_signature": False})
-        self.token_expires_at = datetime.datetime.fromtimestamp(decoded_token.get("exp"))
+        # Scadenza come datetime con fuso UTC: fromtimestamp senza tz darebbe l'ora locale "naive"
+        self.token_expires_at = datetime.datetime.fromtimestamp(decoded_token["exp"], tz=datetime.timezone.utc)
         self.session.headers['Authorization'] = f'Bearer {self.token}'
         logger.info('Login riuscito, token valido fino a %s', self.token_expires_at)
 
@@ -112,7 +112,7 @@ class ToolBilancioClient:
         if self.token is None:
             return False
 
-        return (utcnow() < self.token_expires_at)
+        return datetime.datetime.now(datetime.timezone.utc) < self.token_expires_at
 
     def load_anni_esercizio(self):
         if not self.is_authenticated():
