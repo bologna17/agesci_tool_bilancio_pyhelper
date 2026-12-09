@@ -144,3 +144,33 @@ def api_base(api):
     api.post(f'{API_BASE_URL}/conto/listbyparams', json=conti_payload())
     api.post(f'{API_BASE_URL}/vocecassa/categorie', json=categorie_payload())
     return api
+
+
+def tipo(value, i_o, codice, label, voce_ministero_id=None, gruppo_zona=None, selezionabile=True):
+    return {
+        'value': value, 'label': f'{codice} {label}', 'nome': label, 'codice': codice,
+        'gruppo': codice[0], 'numerale': int(codice[-1]), 'i_o': i_o, 'idrendiconto': 6,
+        'voceMinisteroId': voce_ministero_id, 'gruppoZona': gruppo_zona,
+        'voceMinistero': None if voce_ministero_id is None else f'{codice} voce ministero',
+        'codiceVoceMinistero': None if voce_ministero_id is None else codice,
+        'selezionabile': selezionabile, 'disabled': None,
+    }
+
+
+def tipi_entrata_payload():
+    return [
+        tipo(1, 'i', 'A.1', 'Entrate da quote associative'),
+        tipo(4, 'i', 'A.4', 'Erogazioni liberali'),
+        tipo(9, 'i', 'A.9', 'Non selezionabile', selezionabile=False),
+        tipo(242, 'i', 'A.1', 'Quota associativa di Gruppo', 1, 'g'),
+        tipo(249, 'i', 'A.1', 'Quota censimento - censiti in zona', 1, 'z'),
+        tipo(269, 'i', 'A.1', 'Quota associativa di Regione', 1, 'r'),
+    ]
+
+
+def tipi_uscita_payload():
+    return [
+        tipo(2, 'o', 'A.2', 'Servizi'),
+        tipo(300, 'o', 'A.2', 'Oneri bancari - gruppo', 2, 'g'),
+        tipo(323, 'o', 'A.2', 'Oneri e servizi bancari - zona', 2, 'z'),
+    ]

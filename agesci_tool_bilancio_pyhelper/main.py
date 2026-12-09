@@ -20,6 +20,7 @@ from .types import VoceBilancio
 from .types import Categoria
 from .types import ContoCassa
 from .types import DescrizioneAccesso
+from .types import TipoVoce
 
 from .utils import ROME
 
@@ -65,6 +66,8 @@ class ToolBilancioClient:
         '''Mappa idtipoconto -> nome, caricata da /conto/tipi_conto al primo load_conti()'''
         # Altributo categorie
         self.categorie: list[Categoria] = []
+        # Tipi di entrata/uscita (codici ministeriali e voci scout), caricati alla prima richiesta
+        self.tipi_voce: Optional[list[TipoVoce]] = None
 
     @classmethod
     def from_token(cls, token: str, user_info: dict, timeout: float = DEFAULT_TIMEOUT) -> 'ToolBilancioClient':
@@ -174,6 +177,7 @@ class ToolBilancioClient:
         self.accesso_incarico_active = incarico
         self.conti = []
         self.categorie = []
+        self.tipi_voce = None
         logger.info('Selezionato incarico: %s', incarico.descrizione)
         if reload and self.anno_esercizio_active is not None:
             self.load_conti()
@@ -249,6 +253,7 @@ class ToolBilancioClient:
         self.anno_esercizio_active = anno
         self.conti = []
         self.categorie = []
+        self.tipi_voce = None
         logger.info('Selezionato anno di esercizio: %s', anno)
         if reload and self.accesso_incarico_active is not None:
             self.load_conti()
@@ -298,6 +303,55 @@ class ToolBilancioClient:
         self.categorie = list(map(Categoria.from_payload, categorie_raw))
 
         logger.info('Trovate %d categorie', len(self.categorie))
+
+    def load_tipi_voce(self):
+        '''
+        Carica i tipi di entrata e uscita dell'anno selezionato. Come l'app web chiede l'elenco
+        completo (all=true) solo per gli incarichi di livello regionale.
+        '''
+        accesso = self._accesso()
+        if self.anno_esercizio_active is None:
+            raise ToolBilancioNoAnnoError('Nessun anno di esercizio selezionato')
+        params = {
+            'all': 'true' if accesso.livello_tipi == 'r' else 'false',
+            'rendicontoId': self.anno_esercizio_active.id,
+        }
+        tipi = []
+        for verso in ('entrata', 'uscita'):
+            tipi_raw = self._get_json('GET', f'/vocecassa/tipi_{verso}', params=params)
+            if not isinstance(tipi_raw, list):
+                raise ToolBilancioResponseError(f'Tipi di {verso}: formato della risposta inatteso')
+            try:
+                tipi.extend(TipoVoce.from_payload(t) for t in tipi_raw)
+            except (KeyError, TypeError) as e:
+                raise ToolBilancioResponseError(f'Tipi di {verso}: tipo non interpretabile ({e})') from e
+        self.tipi_voce = tipi
+        logger.info('Trovati %d tipi di entrata/uscita', len(tipi))
+
+    def get_tipi_voce(self, verso: Optional[str] = None, scout: Optional[bool] = None) -> list[TipoVoce]:
+        '''
+        Tipi utilizzabili con l'incarico selezionato, come li propone l'app web: le voci del ministero
+        e le voci scout del livello dell'incarico (gruppo, zona o regione).
+
+        verso: 'entrata', 'uscita' o None per entrambi.
+        scout: True solo voci scout, False solo voci del ministero, None entrambe.
+        '''
+        if verso not in (None, 'entrata', 'uscita'):
+            raise ValueError("verso deve essere 'entrata', 'uscita' o None")
+        livello = self._accesso().livello_tipi
+        if self.tipi_voce is None:
+            self.load_tipi_voce()
+
+        def filtro(tipo: TipoVoce) -> bool:
+            if not tipo.utilizzabile:
+                return False
+            if verso is not None and tipo.verso != verso:
+                return False
+            if tipo.is_ministero:
+                return scout is not True
+            return scout is not False and tipo.gruppo_zona == livello
+
+        return [t for t in self.tipi_voce if filtro(t)]
 
     def get_conti_by_params(
         self,

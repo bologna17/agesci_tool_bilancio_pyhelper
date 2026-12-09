@@ -29,6 +29,9 @@ TIPI_CONTO_PREDEFINITI = {
     5: "Altro Contanti",
 }
 
+# Livello delle voci scout per tipoIncarico, come nell'app web: 'z' zona, 'g' gruppo, 'r' regione
+LIVELLO_TIPI_PER_TIPO_INCARICO = {1: 'z', 2: 'g', 3: 'g', 100: 'r'}
+
 # Combinazioni per cui l'app web disabilita l'inserimento di voci
 ACCESSO_TIPO_SOLA_LETTURA = (11, 12, 13)
 TIPO_INCARICO_SOLA_LETTURA = (4, 5)
@@ -99,6 +102,11 @@ class DescrizioneAccesso:
         if nome:
             parti.append(nome)
         return ' - '.join(parti)
+
+    @property
+    def livello_tipi(self) -> Optional[str]:
+        '''Livello delle voci scout usabili con questo incarico: 'g' gruppo, 'z' zona, 'r' regione'''
+        return LIVELLO_TIPI_PER_TIPO_INCARICO.get(self.tipoIncarico)
 
     @property
     def sola_lettura(self) -> bool:
@@ -243,6 +251,56 @@ class ContoCassa:
         if not self.is_active_by_time():
             return False
         return True
+
+
+@dataclass(slots=True)
+class TipoVoce:
+    '''
+    Tipo (codice ministeriale) di una entrata o di una uscita, da /vocecassa/tipi_entrata e tipi_uscita.
+
+    Ci sono due specie di tipi: le voci del ministero (voce_ministero_id nullo), uguali per tutti,
+    e le voci scout, più dettagliate, che fanno capo a una voce del ministero e sono specifiche
+    di un livello (gruppo_zona: 'g' gruppo, 'z' zona, 'r' regione).
+    Gli id cambiano da un anno di esercizio all'altro.
+    '''
+    id: int
+    label: str
+    verso: str
+    '''"entrata" o "uscita"'''
+    codice: Optional[str] = None
+    nome: Optional[str] = None
+    voce_ministero_id: Optional[int] = None
+    voce_ministero: Optional[str] = None
+    codice_voce_ministero: Optional[str] = None
+    gruppo_zona: Optional[str] = None
+    selezionabile: Optional[bool] = None
+    disabled: Optional[bool] = None
+    idrendiconto: Optional[int] = None
+
+    @classmethod
+    def from_payload(cls, raw_payload: dict):
+        return cls(
+            id=raw_payload['value'],
+            label=raw_payload['label'],
+            verso={'i': 'entrata', 'o': 'uscita'}.get(raw_payload.get('i_o'), str(raw_payload.get('i_o'))),
+            codice=raw_payload.get('codice'),
+            nome=raw_payload.get('nome'),
+            voce_ministero_id=raw_payload.get('voceMinisteroId'),
+            voce_ministero=raw_payload.get('voceMinistero'),
+            codice_voce_ministero=raw_payload.get('codiceVoceMinistero'),
+            gruppo_zona=raw_payload.get('gruppoZona'),
+            selezionabile=raw_payload.get('selezionabile'),
+            disabled=raw_payload.get('disabled'),
+            idrendiconto=raw_payload.get('idrendiconto'),
+        )
+
+    @property
+    def is_ministero(self) -> bool:
+        return self.voce_ministero_id is None
+
+    @property
+    def utilizzabile(self) -> bool:
+        return self.selezionabile is not False and not self.disabled
 
 
 @dataclass(slots=True)
