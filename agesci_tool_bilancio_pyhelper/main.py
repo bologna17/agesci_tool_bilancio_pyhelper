@@ -421,6 +421,7 @@ class ToolBilancioClient:
         categoria: Union[None, int, Categoria] = None,
         tipo: Optional[str] = None,
         includi_saldi_calcolati: bool = False,
+        anno: Union[None, int, AnnoEsercizio] = None,
     ) -> list[VoceBilancio]:
         '''
         Voci di prima nota dell'anno di esercizio e dell'incarico selezionati, ordinate per data.
@@ -430,6 +431,9 @@ class ToolBilancioClient:
         Le righe "Saldo Iniziale Calcolato" (id 0, generate dal servizio) sono escluse, a meno di
         includi_saldi_calcolati=True.
         Il servizio filtra solo per conto: gli altri filtri sono applicati sul risultato.
+        anno: per leggere le voci di un altro anno di esercizio dello stesso incarico senza
+        cambiare quello selezionato (i conti non più attivi restano senza oggetto conto, e i tipi
+        sono quelli di quell'anno: confrontarli per codice e nome, non per id).
         '''
         if tipo not in (None, 'entrata', 'uscita'):
             raise ValueError("tipo deve essere 'entrata', 'uscita' o None")
@@ -441,6 +445,12 @@ class ToolBilancioClient:
             data_a = data_a.astimezone(ROME).date() if data_a.tzinfo else data_a.date()
 
         payload = {**self._payload_accesso(), 'contoid': contoid}
+        if anno is not None:
+            anno_obj = anno if isinstance(anno, AnnoEsercizio) else next(
+                (a for a in self.anni_esercizio or [] if a.id == anno), None)
+            if anno_obj is None:
+                raise ValueError(f'Anno di esercizio {anno} inesistente')
+            payload.update(anno_obj.to_payload())
         voci_raw = self._get_json('POST', '/vocecassa/listbyparams', json=payload)
         if not isinstance(voci_raw, list):
             raise ToolBilancioResponseError('Elenco voci: formato della risposta inatteso')
@@ -632,6 +642,7 @@ class ToolBilancioClient:
         conto: Union[None, int, ContoCassa] = None,
         categoria: Any = INVARIATO,
         note: Any = INVARIATO,
+        solo_verifica: bool = False,
         debug: bool = False,
     ) -> VoceBilancio:
         '''
@@ -643,7 +654,8 @@ class ToolBilancioClient:
         anche importo e tipo, perché l'app web li azzera.
         conto: nuovo conto. categoria: id, Categoria o None per toglierla. note: testo o None.
         I campi non indicati restano invariati. Prima dell'invio la voce viene controllata con le
-        stesse regole dell'inserimento.
+        stesse regole dell'inserimento. Con solo_verifica=True non invia nulla e ritorna la voce
+        come sarebbe dopo la modifica.
         '''
         if verso not in (None, 'entrata', 'uscita'):
             raise ValueError("verso deve essere 'entrata', 'uscita' o None")
@@ -715,6 +727,8 @@ class ToolBilancioClient:
             voce[f'{p}_descrizionetipo'] = tipo.label
             voce[f'{p}_codicetipo'] = tipo.codice
             voce['tipoEntrataMinisteroId' if p == 'e' else 'tipoUscitaMinisteroId'] = None
+        if solo_verifica:
+            return VoceBilancio.from_payload(voce, self.conti, self.categorie)
 
         payload = {
             'req': {**self._payload_accesso(), 'contoid': voce['idconto']},
@@ -1026,12 +1040,14 @@ class ToolBilancioClient:
         note: Any = INVARIATO,
         *,
         giroconto: Union[None, int, Giroconto] = None,
+        solo_verifica: bool = False,
         debug: bool = False,
     ) -> Giroconto:
         '''
         Registra un giroconto tra due conti attivi (da_conto, a_conto, importo positivo e data
         dentro l'anno obbligatori), oppure modifica quello indicato con `giroconto`, cambiando
-        solo i campi passati. Ritorna il giroconto salvato.
+        solo i campi passati. Ritorna il giroconto salvato; con solo_verifica=True non invia nulla e
+        ritorna il giroconto come sarebbe salvato.
         '''
         anno = self._valida_scrittura()
         girocontoid = giroconto.id if isinstance(giroconto, Giroconto) else giroconto
@@ -1073,6 +1089,8 @@ class ToolBilancioClient:
             dati['note'] = (note or '').strip() or None
         if self.is_anno_bloccato():
             raise ValueError(f"L'anno di esercizio {anno.longlabel} è bloccato sul servizio")
+        if solo_verifica:
+            return Giroconto.from_payload({'girocontoId': girocontoid or 0, **dati})
 
         prima = {g.get('girocontoId') for g in self._giroconti_grezzi()} if girocontoid is None else set()
         operazione = 'Salvataggio giroconto' if girocontoid is None else f'Modifica giroconto {girocontoid}'

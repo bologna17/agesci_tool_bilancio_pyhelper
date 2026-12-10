@@ -1,4 +1,5 @@
 import datetime
+import json
 
 import pytest
 
@@ -91,3 +92,13 @@ def test_saldi_calcolati(client):
     voci = client.list_voci(includi_saldi_calcolati=True)
     assert ids(voci) == [0, 1, 2, 3, 4]
     assert voci[0].is_saldo_calcolato and not voci[1].is_saldo_calcolato
+
+
+def test_list_voci_altro_anno(client, api_base):
+    api_base.post(f'{API_BASE_URL}/vocecassa/listbyparams', json=[])
+    client.list_voci(anno=5)
+    body = json.loads(api_base.calls[-1].request.body)
+    assert body['rendicontoid'] == 5
+    assert client.anno_esercizio_active.id == 6
+    with pytest.raises(ValueError, match='inesistente'):
+        client.list_voci(anno=99)

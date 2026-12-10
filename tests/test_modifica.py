@@ -237,3 +237,12 @@ def test_voce_di_un_giroconto(client, api_base):
     with pytest.raises(ValueError, match='giroconto 55'):
         client.valida_eliminazione(client.get_voce(550))
     assert salvate(api_base) == []
+
+
+def test_modifica_solo_verifica(client, api_base):
+    elenco(api_base, voce(7, str(OGGI), uscita=5.0))
+    risultato = client.update_voce(7, descrizione='Nuova', importo=6.0, solo_verifica=True)
+    assert risultato.descrizione == 'Nuova' and round(risultato.importo, 2) == -6.0
+    assert salvate(api_base) == []
+    with pytest.raises(ValueError):
+        client.update_voce(7, importo=-1, solo_verifica=True)

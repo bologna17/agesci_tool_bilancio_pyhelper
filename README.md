@@ -67,7 +67,7 @@ Cambiando incarico o anno conti e categorie vengono ricaricati.
 #### Letture
 
 - `client.conti`, `client.categorie`: conti attivi e categorie
-- `client.list_voci(conto=..., data_da=..., data_a=..., categoria=..., tipo='entrata'|'uscita')`: voci di prima nota, filtrate e ordinate per data. Il servizio filtra solo per conto, gli altri filtri sono applicati sul risultato.
+- `client.list_voci(conto=..., data_da=..., data_a=..., categoria=..., tipo='entrata'|'uscita')`: voci di prima nota, filtrate e ordinate per data. Il servizio filtra solo per conto, gli altri filtri sono applicati sul risultato. Con `anno=rendicontoid` legge le voci di un altro anno dello stesso incarico senza cambiare quello selezionato (i tipi sono quelli di quell'anno: vanno confrontati per descrizione, non per id).
 - `client.get_voce(id, conto=...)`: una voce cercata per id (il conto è facoltativo).
 - `client.get_tipi_voce(verso='entrata'|'uscita', scout=None)`: tipi di entrata/uscita utilizzabili con l'incarico selezionato. Ci sono le voci del ministero e le voci "scout", più dettagliate, diverse per gruppo, zona e regione. Gli id cambiano ogni anno, per cui i file in `development/tipologie-*.json` sono solo un esempio storico.
 
@@ -75,7 +75,7 @@ Cambiando incarico o anno conti e categorie vengono ricaricati.
 
 `client.post_voce(voce)` inserisce una voce. Prima dell'invio la voce viene controllata (`client.valida_voce(voce)`): incarico non in sola lettura, conto attivo, una sola tra entrata e uscita con importo diverso da 0, tipo valido per l'incarico, data dentro l'anno, anno non bloccato; dall'anno 2024-25 non è ammesso il tipo C.2, come nell'app. Se il servizio rifiuta l'operazione viene sollevato `ToolBilancioRifiutoError` con il messaggio del servizio.
 
-`client.update_voce(id, descrizione=..., data_operazione=..., importo=..., verso=..., idtipo=..., conto=..., categoria=..., note=...)` modifica una voce come fa l'app: la rilegge dal servizio, cambia solo i campi indicati e la rimanda con il suo id. Per togliere la categoria si passa `categoria=None`. Cambiando tra entrata e uscita vanno indicati anche importo e tipo. Valgono gli stessi controlli dell'inserimento; il tipo che la voce già ha è accettato anche se oggi non sarebbe più selezionabile. Le voci consolidate e i saldi iniziali non si modificano.
+`client.update_voce(id, descrizione=..., data_operazione=..., importo=..., verso=..., idtipo=..., conto=..., categoria=..., note=...)` modifica una voce come fa l'app: la rilegge dal servizio, cambia solo i campi indicati e la rimanda con il suo id. Per togliere la categoria si passa `categoria=None`. Cambiando tra entrata e uscita vanno indicati anche importo e tipo. Valgono gli stessi controlli dell'inserimento; il tipo che la voce già ha è accettato anche se oggi non sarebbe più selezionabile. Le voci consolidate e i saldi iniziali non si modificano. Con `solo_verifica=True` fa tutti i controlli senza inviare nulla e ritorna la voce come sarebbe dopo la modifica (lo stesso vale per `save_giroconto`).
 
 `client.delete_voce(id, contoid=...)` elimina una voce. `client.valida_eliminazione(client.get_voce(id))` fa prima i controlli: incarico, anno modificabile e non bloccato, voce non consolidata e non saldo iniziale.
 

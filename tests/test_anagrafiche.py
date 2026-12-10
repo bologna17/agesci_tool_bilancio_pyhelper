@@ -332,3 +332,9 @@ def test_elimina_giroconto_rifiutato(client, tb):
 
 def test_note_invariate_di_default():
     assert repr(INVARIATO) == 'INVARIATO'
+
+
+def test_giroconto_solo_verifica(client, tb):
+    g = client.save_giroconto(233, 238, 3, OGGI, note='x', solo_verifica=True)
+    assert (g.id, g.da_conto_id, g.a_conto_id, g.importo, g.note) == (0, 233, 238, 3.0, 'x')
+    assert tb.inviati('/conto/saveGiroconto') == []
