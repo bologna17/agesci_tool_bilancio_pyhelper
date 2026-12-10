@@ -226,3 +226,14 @@ def test_valida_eliminazione_anno_bloccato(client, api_base):
     elenco(api_base, voce(555, str(OGGI), uscita=5.0))
     with pytest.raises(ValueError, match='bloccato'):
         client.valida_eliminazione(client.get_voce(555))
+
+
+def test_voce_di_un_giroconto(client, api_base):
+    from .test_anagrafiche import giroconto
+    api_base.replace('POST', f'{API_BASE_URL}/conto/girocontibyparams', json=[giroconto(55, 233, 238, 5.0, OGGI)])
+    elenco(api_base, voce(550, str(OGGI), uscita=5.0))  # 550 = voce di uscita del giroconto 55
+    with pytest.raises(ValueError, match='giroconto 55'):
+        client.update_voce(550, descrizione='x')
+    with pytest.raises(ValueError, match='giroconto 55'):
+        client.valida_eliminazione(client.get_voce(550))
+    assert salvate(api_base) == []

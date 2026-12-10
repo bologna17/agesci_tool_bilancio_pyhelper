@@ -21,9 +21,11 @@ from .types import DettagliVoce
 from .types import Categoria
 from .types import ContoCassa
 from .types import DescrizioneAccesso
+from .types import Giroconto
 from .types import TipoVoce
 
 from .utils import ROME
+from .utils import parse_nullable_isoformat_datetime
 
 
 API_BASE_URL = 'https://bilancio.agesci.it/api'
@@ -600,12 +602,15 @@ class ToolBilancioClient:
         except (KeyError, TypeError, ValueError) as e:
             raise ToolBilancioResponseError(f'Voce {voceid} non interpretabile ({type(e).__name__})') from e
 
-    @staticmethod
-    def _valida_voce_esistente(voce: VoceBilancio, operazione: str):
+    def _valida_voce_esistente(self, voce: VoceBilancio, operazione: str):
         if voce.is_saldo_calcolato or voce.is_saldoiniziale or voce.is_saldoiniziale_manuale:
             raise ValueError(f"La voce {voce.id} è un saldo iniziale: la {operazione} si fa dall'app web")
         if voce.consolidata:
             raise ValueError(f'La voce {voce.id} è consolidata e non si può più cambiare')
+        giroconto = next((g for g in self.list_giroconti() if voce.id in (g.da_voce_id, g.a_voce_id)), None)
+        if giroconto is not None:
+            raise ValueError(f'La voce {voce.id} fa parte del giroconto {giroconto.id}: per la {operazione} '
+                             'agire sul giroconto, non sulla singola voce')
 
     def valida_eliminazione(self, voce: VoceBilancio):
         '''Controlli prima di eliminare una voce (letta con get_voce); solleva ValueError'''
@@ -763,6 +768,341 @@ class ToolBilancioClient:
             raise ToolBilancioRifiutoError(f'Eliminazione voce {voceid} rifiutata dal servizio: {messaggio}')
         logger.warning('POST per eliminazione di %s potrebbe essere fallito: %s', voceid, response.text)
         raise ToolBilancioResponseError('Risposta delete voce non gestita')
+
+    # Scritture di categorie, conti e giroconti
+
+    def _scrivi(self, path: str, payload: dict, operazione: str, debug: bool = False, id_atteso=None):
+        '''
+        POST di scrittura con le convenzioni dell'app web: 200 sempre, e in caso di rifiuto un
+        messaggio testuale al posto dei dati. Se `id_atteso` è indicato, una risposta uguale a
+        quell'id (come per le eliminazioni) è un successo. Ritorna i dati della risposta.
+        '''
+        log_payload = logger.info if debug else logger.debug
+        log_payload('Invio payload: %s', json.dumps(payload))
+        response = self._request('POST', path, json=payload)
+        self._check_status(response, operazione)
+        log_payload('Ricevuto payload: %s', response.text)
+        try:
+            data = response.json()
+        except ValueError:
+            data = response.text
+        if id_atteso is not None and str(data).strip() == str(id_atteso):
+            return data
+        if isinstance(data, str):
+            messaggio = data.strip()[:300] or 'nessun messaggio'
+            raise ToolBilancioRifiutoError(f'{operazione} rifiutato dal servizio: {messaggio}')
+        return data
+
+    def _payload_scrittura(self, **extra) -> dict:
+        return {**self._payload_accesso(), 'contoid': 0, **extra}
+
+    def _valida_incarico_scrivibile(self):
+        accesso = self._accesso()
+        if accesso.sola_lettura:
+            raise ValueError(f"L'incarico \"{accesso.descrizione}\" è in sola lettura")
+
+    # --- Categorie
+
+    def save_categoria(self, nome: str, categoria: Union[None, int, Categoria] = None,
+                       debug: bool = False) -> Categoria:
+        '''
+        Crea una categoria, oppure rinomina quella indicata (id o oggetto). Il nome non può
+        ripetersi (senza distinguere maiuscole e minuscole). Ritorna la categoria salvata.
+        '''
+        self._valida_incarico_scrivibile()
+        nome = (nome or '').strip()
+        if not nome:
+            raise ValueError('Il nome della categoria è obbligatorio')
+        if len(nome) > 100:
+            raise ValueError('Il nome della categoria è troppo lungo (massimo 100 caratteri)')
+        categorie_raw = self._get_json('POST', '/vocecassa/categorie', json=self._payload_accesso())
+        if not isinstance(categorie_raw, list):
+            raise ToolBilancioResponseError('Categorie: formato della risposta inatteso')
+        categoriaid = categoria.id if isinstance(categoria, Categoria) else categoria
+        if any(c.get('label', '').strip().lower() == nome.lower() and c.get('value') != categoriaid
+               for c in categorie_raw):
+            raise ValueError(f'Esiste già una categoria "{nome}"')
+        if categoriaid is None:
+            dati = {'label': nome}
+        else:
+            esistente = next((c for c in categorie_raw if c.get('value') == categoriaid), None)
+            if esistente is None:
+                raise ValueError(f'La categoria {categoriaid} non esiste')
+            dati = {**esistente, 'label': nome}
+
+        operazione = 'Salvataggio categoria'
+        self._scrivi('/vocecassa/saveCategoria', {'req': self._payload_scrittura(), 'categoria': dati},
+                     operazione, debug)
+        self.load_categorie()
+        salvata = next((c for c in self.categorie if c.label == nome), None)
+        if salvata is None:
+            raise ToolBilancioResponseError(f'{operazione}: la categoria "{nome}" non risulta salvata')
+        return salvata
+
+    def delete_categoria(self, categoria: Union[int, Categoria], debug: bool = False):
+        '''Elimina una categoria (id o oggetto). Le voci che la usano restano, senza categoria.'''
+        self._valida_incarico_scrivibile()
+        categoriaid = categoria.id if isinstance(categoria, Categoria) else categoria
+        if categoriaid not in {c.id for c in self.categorie}:
+            raise ValueError(f'La categoria {categoriaid} non è tra quelle disponibili')
+        operazione = f'Eliminazione categoria {categoriaid}'
+        self._scrivi('/vocecassa/deleteCategoria',
+                     {'req': self._payload_scrittura(), 'categoriaToDeleteId': categoriaid},
+                     operazione, debug, id_atteso=categoriaid)
+        self.load_categorie()
+        if categoriaid in {c.id for c in self.categorie}:
+            raise ToolBilancioResponseError(f'{operazione}: la categoria risulta ancora presente')
+
+    # --- Conti
+
+    def _conti_grezzi(self) -> list[dict]:
+        '''Tutti i conti dell'incarico, anche chiusi, esclusi i conti "dummy" che l'app nasconde'''
+        payload = {**self._payload_accesso(), 'loadAllByZona': False, 'contoid': 0}
+        conti_raw = self._get_json('POST', '/conto/listbyparams', json=payload)
+        if not isinstance(conti_raw, list):
+            raise ToolBilancioResponseError('Elenco conti: formato della risposta inatteso')
+        return [c for c in conti_raw if isinstance(c, dict) and not c.get('isdummy')]
+
+    def list_conti_tutti(self) -> list[ContoCassa]:
+        '''Tutti i conti dell'incarico, anche quelli chiusi (client.conti contiene solo gli attivi)'''
+        if self.tipi_conto is None:
+            self.load_tipi_conto()
+        try:
+            return [ContoCassa.from_payload(c, self.tipi_conto) for c in self._conti_grezzi()]
+        except (KeyError, TypeError, ValueError) as e:
+            raise ToolBilancioResponseError(f'Elenco conti: conto non interpretabile ({type(e).__name__})') from e
+
+    def _limite_conti(self) -> Optional[int]:
+        '''Numero massimo di conti aperti, come lo controlla l'app web (None se nessun limite)'''
+        accesso = self._accesso()
+        if accesso.accessoTipo in (1, 2):
+            return 16
+        if accesso.accessoTipo in (3, 4):
+            indice = next((i for i, a in enumerate(self.accessi_incarichi) if a is accesso), None)
+            incarichi = (self.user_info or {}).get('incarichiSocio') or []
+            if indice is not None and indice < len(incarichi):
+                unita = (incarichi[indice].get('dati') or {}).get('unita') or []
+                return 4 * len(unita) if unita else None
+        return None
+
+    @staticmethod
+    def _data_conto(giorno: Optional[datetime.date]) -> Optional[str]:
+        '''Data nel formato che invia l'app web per conti e giroconti (mezzanotte UTC)'''
+        if giorno is None:
+            return None
+        if isinstance(giorno, datetime.datetime):
+            giorno = giorno.astimezone(ROME).date() if giorno.tzinfo else giorno.date()
+        return f'{giorno.isoformat()}T00:00:00.000Z'
+
+    def save_conto(
+        self,
+        nome: Optional[str] = None,
+        *,
+        conto: Union[None, int, ContoCassa] = None,
+        descrizione: Optional[str] = None,
+        idtipoconto: Optional[int] = None,
+        data_inizio: Optional[datetime.date] = None,
+        data_fine: Any = INVARIATO,
+        debug: bool = False,
+    ) -> ContoCassa:
+        '''
+        Crea un conto (nome, descrizione, idtipoconto e data_inizio obbligatori) oppure modifica
+        quello indicato con `conto`, cambiando solo i campi passati. Per chiudere un conto si
+        indica data_fine; data_fine=None lo riapre. I tipi sono in client.tipi_conto (es. 1 Cassa,
+        2 Banca, 4 Altro Digitale). Ritorna il conto salvato.
+        '''
+        self._valida_incarico_scrivibile()
+        if self.tipi_conto is None:
+            self.load_tipi_conto()
+        conti_raw = self._conti_grezzi()
+        contoid = conto.id if isinstance(conto, ContoCassa) else conto
+
+        if contoid is None:
+            if not nome or not descrizione or idtipoconto is None or data_inizio is None:
+                raise ValueError('Per un nuovo conto servono nome, descrizione, tipo e data di inizio attività')
+            limite = self._limite_conti()
+            aperti = [c for c in conti_raw if not c.get('nolongeractive')]
+            if limite is not None and data_fine in (INVARIATO, None) and len(aperti) >= limite:
+                raise ValueError(f'È stato raggiunto il numero massimo di conti aperti ({limite}): '
+                                 'per aprirne uno nuovo bisogna chiuderne un altro')
+            dati: dict = {'codiceUnita': None, 'nomeUnita': None, 'data_fine_attivita': None}
+        else:
+            esistente = next((c for c in conti_raw if c.get('value') == contoid), None)
+            if esistente is None:
+                raise ValueError(f'Il conto {contoid} non esiste')
+            dati = dict(esistente)
+
+        if nome is not None:
+            nome = nome.strip()
+            if not nome or len(nome) > 100:
+                raise ValueError('Il nome del conto è obbligatorio (massimo 100 caratteri)')
+            if any(c.get('label', '').strip().lower() == nome.lower() and c.get('value') != contoid
+                   for c in conti_raw):
+                raise ValueError(f'Esiste già un conto "{nome}"')
+            dati['label'] = nome
+        if descrizione is not None:
+            descrizione = descrizione.strip()
+            if not descrizione or len(descrizione) > 250:
+                raise ValueError('La descrizione del conto è obbligatoria (massimo 250 caratteri)')
+            dati['descrizione'] = descrizione
+        if idtipoconto is not None:
+            if idtipoconto not in self.tipi_conto:
+                raise ValueError(f'Tipo di conto {idtipoconto} inesistente: tipi validi {self.tipi_conto}')
+            dati['idtipoconto'] = idtipoconto
+            dati['tipoconto'] = self.tipi_conto[idtipoconto]
+
+        inizio = data_inizio
+        if inizio is None and dati.get('data_inizio_attivita'):
+            inizio = parse_nullable_isoformat_datetime(dati['data_inizio_attivita']).date()
+        if data_inizio is not None:
+            dati['data_inizio_attivita'] = self._data_conto(data_inizio)
+        elif contoid is not None and dati.get('data_inizio_attivita'):
+            # Come l'app web: la data viene sempre rimandata nel formato del modulo
+            dati['data_inizio_attivita'] = self._data_conto(inizio)
+        if data_fine is not INVARIATO:
+            if data_fine is not None and inizio is not None and data_fine < inizio:
+                raise ValueError("La data di fine attività non può precedere la data di inizio")
+            dati['data_fine_attivita'] = self._data_conto(data_fine)
+        elif dati.get('data_fine_attivita'):
+            dati['data_fine_attivita'] = self._data_conto(
+                parse_nullable_isoformat_datetime(dati['data_fine_attivita']).date())
+
+        operazione = 'Salvataggio conto' if contoid is None else f'Modifica conto {contoid}'
+        self._scrivi('/conto/save', {'req': self._payload_scrittura(), 'conto': dati}, operazione, debug)
+        self.load_conti()
+        salvati = self.list_conti_tutti()
+        salvato = next((c for c in salvati if (c.id == contoid if contoid is not None else c.label == dati['label'])),
+                       None)
+        if salvato is None:
+            raise ToolBilancioResponseError(f'{operazione}: il conto non risulta salvato')
+        return salvato
+
+    def delete_conto(self, conto: Union[int, ContoCassa], debug: bool = False):
+        '''
+        Elimina un conto senza voci né giroconti (altrimenti va chiuso, con save_conto e data_fine).
+        '''
+        self._valida_incarico_scrivibile()
+        contoid = conto.id if isinstance(conto, ContoCassa) else conto
+        if contoid not in {c.get('value') for c in self._conti_grezzi()}:
+            raise ValueError(f'Il conto {contoid} non esiste')
+        voci = self.list_voci(conto=contoid)
+        if voci:
+            raise ValueError(f'Il conto {contoid} ha {len(voci)} voci in questo anno: non si può eliminare, '
+                             'si può chiudere indicando la data di fine attività')
+        if any(contoid in (g.da_conto_id, g.a_conto_id) for g in self.list_giroconti()):
+            raise ValueError(f'Il conto {contoid} ha dei giroconti in questo anno: non si può eliminare')
+        operazione = f'Eliminazione conto {contoid}'
+        self._scrivi('/conto/delete', {'req': self._payload_scrittura(), 'contoToDeleteId': contoid},
+                     operazione, debug, id_atteso=contoid)
+        self.load_conti()
+        if contoid in {c.get('value') for c in self._conti_grezzi()}:
+            raise ToolBilancioResponseError(f'{operazione}: il conto risulta ancora presente')
+
+    # --- Giroconti
+
+    def _giroconti_grezzi(self) -> list[dict]:
+        payload = self._payload_scrittura(filterbydate=True)
+        giroconti_raw = self._get_json('POST', '/conto/girocontibyparams', json=payload)
+        if not isinstance(giroconti_raw, list):
+            raise ToolBilancioResponseError('Elenco giroconti: formato della risposta inatteso')
+        return giroconti_raw
+
+    def list_giroconti(self) -> list[Giroconto]:
+        '''Giroconti dell'incarico e dell'anno selezionati, ordinati per data'''
+        try:
+            giroconti = [Giroconto.from_payload(g) for g in self._giroconti_grezzi()]
+        except (KeyError, TypeError, ValueError) as e:
+            raise ToolBilancioResponseError(
+                f'Elenco giroconti: giroconto non interpretabile ({type(e).__name__}: {e})') from e
+        minimo = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        return sorted(giroconti, key=lambda g: (g.data or minimo, g.id))
+
+    def save_giroconto(
+        self,
+        da_conto: Union[None, int, ContoCassa] = None,
+        a_conto: Union[None, int, ContoCassa] = None,
+        importo: Optional[float] = None,
+        data: Optional[datetime.date] = None,
+        note: Any = INVARIATO,
+        *,
+        giroconto: Union[None, int, Giroconto] = None,
+        debug: bool = False,
+    ) -> Giroconto:
+        '''
+        Registra un giroconto tra due conti attivi (da_conto, a_conto, importo positivo e data
+        dentro l'anno obbligatori), oppure modifica quello indicato con `giroconto`, cambiando
+        solo i campi passati. Ritorna il giroconto salvato.
+        '''
+        anno = self._valida_scrittura()
+        girocontoid = giroconto.id if isinstance(giroconto, Giroconto) else giroconto
+        if girocontoid is None:
+            if da_conto is None or a_conto is None or importo is None or data is None:
+                raise ValueError('Per un giroconto servono conto di partenza, conto di arrivo, importo e data')
+            dati: dict = {'note': None}
+        else:
+            esistente = next((g for g in self._giroconti_grezzi() if g.get('girocontoId') == girocontoid), None)
+            if esistente is None:
+                raise ValueError(f'Il giroconto {girocontoid} non è tra quelli di incarico e anno selezionati')
+            dati = dict(esistente)
+
+        attivi = {c.id: c for c in self.conti}
+        for chiave, valore in (('fromContoId', da_conto), ('toContoId', a_conto)):
+            if valore is not None:
+                dati[chiave] = valore.id if isinstance(valore, ContoCassa) else valore
+            if dati.get(chiave) not in attivi:
+                raise ValueError(f'Il conto {dati.get(chiave)} non è tra i conti attivi di incarico e anno selezionati')
+        if dati['fromContoId'] == dati['toContoId']:
+            raise ValueError('Il conto di partenza e quello di arrivo coincidono')
+        dati['fromConto'] = attivi[dati['fromContoId']].label
+        dati['toConto'] = attivi[dati['toContoId']].label
+        if importo is not None:
+            importo = round(float(importo), 2)
+            if importo <= 0:
+                raise ValueError("L'importo del giroconto deve essere maggiore di zero")
+            dati['importo'] = importo
+        if data is None:
+            data = parse_nullable_isoformat_datetime(dati.get('dataEffettuazione'))
+        if data is None:
+            raise ValueError('Manca la data del giroconto')
+        if isinstance(data, datetime.datetime):
+            data = data.astimezone(ROME).date() if data.tzinfo else data.date()
+        if not anno.start.astimezone(ROME).date() <= data <= anno.end.astimezone(ROME).date():
+            raise ValueError(f"La data {data:%d/%m/%Y} è fuori dall'anno di esercizio {anno.longlabel}")
+        dati['dataEffettuazione'] = self._data_conto(data)
+        if note is not INVARIATO:
+            dati['note'] = (note or '').strip() or None
+        if self.is_anno_bloccato():
+            raise ValueError(f"L'anno di esercizio {anno.longlabel} è bloccato sul servizio")
+
+        prima = {g.get('girocontoId') for g in self._giroconti_grezzi()} if girocontoid is None else set()
+        operazione = 'Salvataggio giroconto' if girocontoid is None else f'Modifica giroconto {girocontoid}'
+        self._scrivi('/conto/saveGiroconto', {'req': self._payload_scrittura(filterbydate=True), 'giroconto': dati},
+                     operazione, debug)
+        dopo = self.list_giroconti()
+        if girocontoid is None:
+            nuovi = [g for g in dopo if g.id not in prima]
+            if len(nuovi) != 1:
+                raise ToolBilancioResponseError(f'{operazione}: trovati {len(nuovi)} giroconti nuovi invece di 1')
+            return nuovi[0]
+        salvato = next((g for g in dopo if g.id == girocontoid), None)
+        if salvato is None:
+            raise ToolBilancioResponseError(f'{operazione}: il giroconto non risulta più presente')
+        return salvato
+
+    def delete_giroconto(self, giroconto: Union[int, Giroconto], debug: bool = False):
+        '''Elimina un giroconto (id o oggetto) dell'incarico e dell'anno selezionati'''
+        anno = self._valida_scrittura()
+        girocontoid = giroconto.id if isinstance(giroconto, Giroconto) else giroconto
+        if girocontoid not in {g.get('girocontoId') for g in self._giroconti_grezzi()}:
+            raise ValueError(f'Il giroconto {girocontoid} non è tra quelli di incarico e anno selezionati')
+        if self.is_anno_bloccato():
+            raise ValueError(f"L'anno di esercizio {anno.longlabel} è bloccato sul servizio")
+        operazione = f'Eliminazione giroconto {girocontoid}'
+        self._scrivi('/conto/deleteGiroconto',
+                     {'req': self._payload_scrittura(filterbydate=True), 'giroContoToDeleteId': girocontoid},
+                     operazione, debug, id_atteso=girocontoid)
+        if girocontoid in {g.get('girocontoId') for g in self._giroconti_grezzi()}:
+            raise ToolBilancioResponseError(f'{operazione}: il giroconto risulta ancora presente')
 
     def request(self, method: str, url_end: str, *args, **kwargs) -> requests.Response:
         '''Richiesta generica verso l'API; non controlla lo status della risposta.'''

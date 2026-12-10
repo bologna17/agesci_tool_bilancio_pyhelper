@@ -79,6 +79,14 @@ Cambiando incarico o anno conti e categorie vengono ricaricati.
 
 `client.delete_voce(id, contoid=...)` elimina una voce. `client.valida_eliminazione(client.get_voce(id))` fa prima i controlli: incarico, anno modificabile e non bloccato, voce non consolidata e non saldo iniziale.
 
+Le due voci che il servizio crea per ogni giroconto si cambiano solo attraverso il giroconto: `update_voce` e `valida_eliminazione` le rifiutano.
+
+Categorie, conti e giroconti:
+
+- `client.save_categoria(nome)` crea una categoria, `client.save_categoria(nome, categoria=id)` la rinomina, `client.delete_categoria(id)` la elimina. I nomi non si ripetono.
+- `client.list_conti_tutti()` elenca anche i conti chiusi (`client.conti` contiene solo quelli attivi; i conti "dummy" che l'app nasconde sono esclusi). `client.save_conto(nome, descrizione=..., idtipoconto=..., data_inizio=...)` crea un conto; con `conto=id` modifica solo i campi indicati, `data_fine=data` lo chiude e `data_fine=None` lo riapre. Come nell'app, i conti aperti sono al massimo 16 per la zona e 4 per ogni unità per il gruppo. `client.delete_conto(id)` elimina un conto senza voci né giroconti nell'anno.
+- `client.list_giroconti()` elenca i giroconti dell'anno; `client.save_giroconto(da_conto, a_conto, importo, data, note=...)` ne registra uno tra due conti attivi, con `giroconto=id` lo modifica (solo i campi indicati); `client.delete_giroconto(id)` lo elimina.
+
 Attenzione: non esiste un ambiente di prova, ogni scrittura finisce nel bilancio reale.
 
 #### Messaggi ed errori

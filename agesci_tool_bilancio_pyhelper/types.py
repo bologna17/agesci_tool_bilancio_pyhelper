@@ -319,6 +319,38 @@ class Categoria:
 
 
 @dataclass(slots=True)
+class Giroconto:
+    '''Spostamento di denaro tra due conti dello stesso incarico, da /conto/girocontibyparams'''
+    id: int
+    data: Optional[datetime.datetime]
+    importo: float
+    da_conto_id: int
+    a_conto_id: int
+    da_conto: Optional[str] = None
+    a_conto: Optional[str] = None
+    note: Optional[str] = None
+    da_voce_id: Optional[int] = None
+    '''Voce di prima nota (uscita) che il servizio crea sul conto di partenza'''
+    a_voce_id: Optional[int] = None
+    '''Voce di prima nota (entrata) che il servizio crea sul conto di arrivo'''
+
+    @classmethod
+    def from_payload(cls, raw_payload: dict):
+        return cls(
+            id=raw_payload['girocontoId'],
+            data=parse_nullable_isoformat_datetime(raw_payload.get('dataEffettuazione')),
+            importo=raw_payload['importo'],
+            da_conto_id=raw_payload['fromContoId'],
+            a_conto_id=raw_payload['toContoId'],
+            da_conto=raw_payload.get('fromConto'),
+            a_conto=raw_payload.get('toConto'),
+            note=raw_payload.get('note'),
+            da_voce_id=raw_payload.get('fromVoceCassaId'),
+            a_voce_id=raw_payload.get('toVoceCassaId'),
+        )
+
+
+@dataclass(slots=True)
 class DettagliVoce:
     importo: float
     idtipo: Optional[int] = None

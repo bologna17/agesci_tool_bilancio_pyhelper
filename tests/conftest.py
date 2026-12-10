@@ -182,6 +182,7 @@ def client_per_scrittura(api_base):
     api_base.get(f'{API_BASE_URL}/vocecassa/tipi_entrata', json=tipi_entrata_payload())
     api_base.get(f'{API_BASE_URL}/vocecassa/tipi_uscita', json=tipi_uscita_payload())
     api_base.post(f'{API_BASE_URL}/rendiconto/checkifnoteditable', json=False)
+    api_base.post(f'{API_BASE_URL}/conto/girocontibyparams', json=[])
     c = ToolBilancioClient(CODICE_SOCIO, PASSWORD)
     c.login_and_load()
     return c
