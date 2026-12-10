@@ -102,3 +102,18 @@ def test_list_voci_altro_anno(client, api_base):
     assert client.anno_esercizio_active.id == 6
     with pytest.raises(ValueError, match='inesistente'):
         client.list_voci(anno=99)
+
+
+def test_list_voci_con_raccolte_fondi(client, api_base):
+    rf = {**voce(0, '2025-11-10', uscita=30.0), 'descrizione': 'Raccolta fondi', 'idRaccoltaFondi': 77,
+          'is_movimento_rf': True}
+    saldo = {**voce(0, '2025-10-01', entrata=100.0), 'descrizione': 'Saldo Iniziale Calcolato',
+             'is_saldoiniziale': True}
+    api_base.replace('POST', f'{API_BASE_URL}/vocecassa/listbyparams',
+                     json=[saldo, rf, voce(5, '2025-11-11', uscita=1.0)])
+    voci = client.list_voci()
+    assert json.loads(api_base.calls[-1].request.body)['loadMovimentiGroupedRF'] is True
+    assert [(v.id, v.is_movimento_raccolta_fondi) for v in voci] == [(0, True), (5, False)]
+    con_saldi = client.list_voci(includi_saldi_calcolati=True)
+    assert [v.is_saldo_calcolato for v in con_saldi] == [True, False, False]
+    assert round(sum(v.importo for v in con_saldi), 2) == 69.0

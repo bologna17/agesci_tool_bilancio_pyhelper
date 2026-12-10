@@ -412,7 +412,8 @@ class VoceBilancio:
     unita_codice: Optional[str] = None
     unita_nome: Optional[str] = None
     unita_full_name: Optional[str] = None
-    # I campi della raccolta fondi non ho indigato come funzionino
+    # Raccolte fondi occasionali: si gestiscono in una sezione a parte dell'app web, ma i loro
+    # movimenti compaiono nell'elenco delle voci (con loadMovimentiGroupedRF) e contano nei saldi
     id_raccolta_fondi: Optional[Any] = None
     descrizione_rf: Optional[Any] = None
     denominazione_evento_rf: Optional[Any] = None
@@ -420,6 +421,9 @@ class VoceBilancio:
     data_fine_rf: Optional[Any] = None
     raccolta_fondi_url: Optional[Any] = None
     is_raccolta_fondi: Optional[Any] = None
+    is_movimento_rf: Optional[Any] = None
+    id_conto_movimento: Optional[Any] = None
+    conto_movimento: Optional[Any] = None
     # I campi seguenti sono prensenti nel payload ma non ho capito a che servano
     isdummy: Optional[bool] = None
     consolidata: Optional[bool] = None
@@ -471,14 +475,22 @@ class VoceBilancio:
             data_fine_rf=raw_payload.get('data_fineRF'),
             raccolta_fondi_url=raw_payload.get('raccoltaFondiURL'),
             is_raccolta_fondi=raw_payload.get('is_raccolta_fondi'),
+            is_movimento_rf=raw_payload.get('is_movimento_rf'),
+            id_conto_movimento=raw_payload.get('idconto_movimento'),
+            conto_movimento=raw_payload.get('conto_movimento'),
             data_fine_attivita_conto=raw_payload.get('data_fine_attivita_conto'),
             conto_no_longer_active=raw_payload.get('conto_no_longer_active'),
         )
 
     @property
+    def is_movimento_raccolta_fondi(self) -> bool:
+        '''Movimento di una raccolta fondi occasionale: si modifica solo dalla sezione Raccolte fondi'''
+        return bool(self.is_raccolta_fondi or self.is_movimento_rf or self.id_raccolta_fondi)
+
+    @property
     def is_saldo_calcolato(self) -> bool:
         '''Riga "Saldo Iniziale Calcolato" generata dal servizio (id 0): non è una voce vera'''
-        return self.id == 0
+        return self.id == 0 and not self.is_movimento_raccolta_fondi
 
     @property
     def is_entrata(self) -> bool:

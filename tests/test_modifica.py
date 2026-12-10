@@ -7,6 +7,7 @@ from agesci_tool_bilancio_pyhelper import (
     TipoVoce,
     ToolBilancioResponseError,
     ToolBilancioRifiutoError,
+    VoceBilancio,
 )
 from agesci_tool_bilancio_pyhelper.main import API_BASE_URL
 
@@ -246,3 +247,13 @@ def test_modifica_solo_verifica(client, api_base):
     assert salvate(api_base) == []
     with pytest.raises(ValueError):
         client.update_voce(7, importo=-1, solo_verifica=True)
+
+
+def test_movimento_raccolta_fondi_protetto(client, api_base):
+    elenco(api_base, {**voce(8, str(OGGI), uscita=5.0), 'idRaccoltaFondi': 3, 'is_movimento_rf': True})
+    with pytest.raises(ValueError, match='non è tra le voci'):
+        client.get_voce(8)
+    voce_rf = VoceBilancio.from_payload({**voce(9, str(OGGI), uscita=5.0), 'is_raccolta_fondi': True},
+                                        client.conti, client.categorie)
+    with pytest.raises(ValueError, match='raccolta fondi'):
+        client.valida_eliminazione(voce_rf)

@@ -429,7 +429,9 @@ class ToolBilancioClient:
         Filtri facoltativi: conto (id o oggetto), intervallo di date di operazione (estremi inclusi,
         confrontati come date in ora italiana), categoria (id o oggetto), tipo ('entrata' o 'uscita').
         Le righe "Saldo Iniziale Calcolato" (id 0, generate dal servizio) sono escluse, a meno di
-        includi_saldi_calcolati=True.
+        includi_saldi_calcolati=True. Come nella prima nota dell'app web, sono compresi i movimenti
+        delle raccolte fondi occasionali (VoceBilancio.is_movimento_raccolta_fondi): senza, il
+        servizio calcola anche i saldi iniziali senza le raccolte fondi degli anni precedenti.
         Il servizio filtra solo per conto: gli altri filtri sono applicati sul risultato.
         anno: per leggere le voci di un altro anno di esercizio dello stesso incarico senza
         cambiare quello selezionato (i conti non più attivi restano senza oggetto conto, e i tipi
@@ -444,7 +446,7 @@ class ToolBilancioClient:
         if isinstance(data_a, datetime.datetime):
             data_a = data_a.astimezone(ROME).date() if data_a.tzinfo else data_a.date()
 
-        payload = {**self._payload_accesso(), 'contoid': contoid}
+        payload = {**self._payload_accesso(), 'contoid': contoid, 'loadMovimentiGroupedRF': True}
         if anno is not None:
             anno_obj = anno if isinstance(anno, AnnoEsercizio) else next(
                 (a for a in self.anni_esercizio or [] if a.id == anno), None)
@@ -597,7 +599,8 @@ class ToolBilancioClient:
         if not isinstance(voci_raw, list):
             raise ToolBilancioResponseError('Elenco voci: formato della risposta inatteso')
         for raw in voci_raw:
-            if isinstance(raw, dict) and raw.get('id') == voceid and voceid:
+            if isinstance(raw, dict) and raw.get('id') == voceid and voceid and not (
+                    raw.get('is_raccolta_fondi') or raw.get('is_movimento_rf') or raw.get('idRaccoltaFondi')):
                 return raw
         raise ValueError(f'La voce {voceid} non è tra le voci di incarico e anno selezionati')
 
@@ -617,6 +620,9 @@ class ToolBilancioClient:
             raise ValueError(f"La voce {voce.id} è un saldo iniziale: la {operazione} si fa dall'app web")
         if voce.consolidata:
             raise ValueError(f'La voce {voce.id} è consolidata e non si può più cambiare')
+        if voce.is_movimento_raccolta_fondi:
+            raise ValueError(f'La voce {voce.id} è un movimento di una raccolta fondi: la {operazione} si fa '
+                             "dalla sezione Raccolte fondi dell'app web")
         giroconto = next((g for g in self.list_giroconti() if voce.id in (g.da_voce_id, g.a_voce_id)), None)
         if giroconto is not None:
             raise ValueError(f'La voce {voce.id} fa parte del giroconto {giroconto.id}: per la {operazione} '

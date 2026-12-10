@@ -67,7 +67,7 @@ Cambiando incarico o anno conti e categorie vengono ricaricati.
 #### Letture
 
 - `client.conti`, `client.categorie`: conti attivi e categorie
-- `client.list_voci(conto=..., data_da=..., data_a=..., categoria=..., tipo='entrata'|'uscita')`: voci di prima nota, filtrate e ordinate per data. Il servizio filtra solo per conto, gli altri filtri sono applicati sul risultato. Con `anno=rendicontoid` legge le voci di un altro anno dello stesso incarico senza cambiare quello selezionato (i tipi sono quelli di quell'anno: vanno confrontati per descrizione, non per id).
+- `client.list_voci(conto=..., data_da=..., data_a=..., categoria=..., tipo='entrata'|'uscita')`: voci di prima nota, filtrate e ordinate per data. Il servizio filtra solo per conto, gli altri filtri sono applicati sul risultato. Come la prima nota dell'app, comprende i movimenti delle raccolte fondi occasionali (`voce.is_movimento_raccolta_fondi`), che contano nei saldi ma si modificano solo dalla sezione Raccolte fondi: senza di loro il servizio calcola anche i saldi iniziali in modo diverso dall'app. Con `anno=rendicontoid` legge le voci di un altro anno dello stesso incarico senza cambiare quello selezionato (i tipi sono quelli di quell'anno: vanno confrontati per descrizione, non per id).
 - `client.get_voce(id, conto=...)`: una voce cercata per id (il conto è facoltativo).
 - `client.get_tipi_voce(verso='entrata'|'uscita', scout=None)`: tipi di entrata/uscita utilizzabili con l'incarico selezionato. Ci sono le voci del ministero e le voci "scout", più dettagliate, diverse per gruppo, zona e regione. Gli id cambiano ogni anno, per cui i file in `development/tipologie-*.json` sono solo un esempio storico.
 
