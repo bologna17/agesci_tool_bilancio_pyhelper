@@ -174,3 +174,14 @@ def tipi_uscita_payload():
         tipo(300, 'o', 'A.2', 'Oneri bancari - gruppo', 2, 'g'),
         tipo(323, 'o', 'A.2', 'Oneri e servizi bancari - zona', 2, 'z'),
     ]
+
+
+def client_per_scrittura(api_base):
+    '''Client autenticato, con tipi di voce caricati e anno non bloccato'''
+    from agesci_tool_bilancio_pyhelper import ToolBilancioClient
+    api_base.get(f'{API_BASE_URL}/vocecassa/tipi_entrata', json=tipi_entrata_payload())
+    api_base.get(f'{API_BASE_URL}/vocecassa/tipi_uscita', json=tipi_uscita_payload())
+    api_base.post(f'{API_BASE_URL}/rendiconto/checkifnoteditable', json=False)
+    c = ToolBilancioClient(CODICE_SOCIO, PASSWORD)
+    c.login_and_load()
+    return c

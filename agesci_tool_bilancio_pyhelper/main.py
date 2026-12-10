@@ -1,7 +1,7 @@
 import json
 import datetime
 import logging
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import requests
 import jwt
@@ -17,6 +17,7 @@ from .errors import ToolBilancioRifiutoError
 
 from .types import AnnoEsercizio
 from .types import VoceBilancio
+from .types import DettagliVoce
 from .types import Categoria
 from .types import ContoCassa
 from .types import DescrizioneAccesso
@@ -30,6 +31,15 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 30
 '''Timeout in secondi per ogni richiesta HTTP'''
+
+
+class _Invariato:
+    def __repr__(self):
+        return 'INVARIATO'
+
+
+INVARIATO: Any = _Invariato()
+'''Valore predefinito dei campi di update_voce in cui None ha un significato (es. togliere la categoria)'''
 
 
 class ToolBilancioClient:
@@ -467,31 +477,56 @@ class ToolBilancioClient:
         Controlla una nuova voce prima dell'invio, con le regole dell'app web e qualche verifica
         in più; solleva ValueError con un messaggio comprensibile. Ritorna il tipo della voce.
         '''
+        if voce.id is not None:
+            raise ValueError('La voce ha già un id: post_voce serve solo per inserire voci nuove')
+        return self._valida_dati_voce(voce)
+
+    def _valida_scrittura(self) -> AnnoEsercizio:
+        '''Incarico e anno selezionati permettono di scrivere? Ritorna l'anno selezionato'''
         accesso = self._accesso()
         anno = self.anno_esercizio_active
         if anno is None:
             raise ToolBilancioNoAnnoError('Nessun anno di esercizio selezionato')
         if accesso.sola_lettura:
             raise ValueError(f"L'incarico \"{accesso.descrizione}\" è in sola lettura")
-        if voce.id is not None:
-            raise ValueError('La voce ha già un id: post_voce serve solo per inserire voci nuove')
+        if not anno.modificabile:
+            raise ValueError(f"L'anno di esercizio {anno.longlabel} non è più modificabile")
+        return anno
+
+    def _valida_dati_voce(self, voce: VoceBilancio, tipo_attuale: Optional[TipoVoce] = None) -> TipoVoce:
+        '''
+        Controlli comuni a inserimento e modifica. `tipo_attuale` è il tipo che la voce già ha:
+        nella modifica è accettato anche se oggi non sarebbe più selezionabile, come nell'app web.
+        '''
+        anno = self._valida_scrittura()
         if voce.conto is None:
-            raise ValueError('La voce deve avere un conto')
+            raise ValueError('La voce deve avere un conto attivo')
         if voce.conto.id not in {c.id for c in self.conti}:
             raise ValueError(f'Il conto "{voce.conto.label}" non è tra i conti attivi di incarico e anno selezionati')
         if voce.categoria is not None and voce.categoria.id not in {c.id for c in self.categorie}:
             raise ValueError(f'La categoria "{voce.categoria.label}" non è tra quelle disponibili')
+        if not (voce.descrizione or '').strip():
+            raise ValueError('Manca la descrizione')
 
         entrata = voce.dati_entrata if voce.dati_entrata and voce.dati_entrata.importo else None
         uscita = voce.dati_uscita if voce.dati_uscita and voce.dati_uscita.importo else None
         if (entrata is None) == (uscita is None):
             raise ValueError("La voce deve essere un'entrata oppure un'uscita, con importo diverso da 0")
         verso, dettagli = ('entrata', entrata) if entrata else ('uscita', uscita)
+        if dettagli.importo < 0:
+            raise ValueError("L'importo deve essere positivo: il verso dice se è un'entrata o un'uscita")
 
-        tipi = {t.id: t for t in self.get_tipi_voce(verso)}
-        if dettagli.idtipo not in tipi:
-            raise ValueError(
-                f'Il tipo {dettagli.idtipo} non è un tipo di {verso} valido per incarico e anno selezionati')
+        if tipo_attuale is not None and tipo_attuale.id == dettagli.idtipo and tipo_attuale.verso == verso:
+            tipo = tipo_attuale
+        else:
+            tipo = next((t for t in self.get_tipi_voce(verso) if t.id == dettagli.idtipo), None)
+            if tipo is None:
+                raise ValueError(
+                    f'Il tipo {dettagli.idtipo} non è un tipo di {verso} valido per incarico e anno selezionati')
+            # Come l'app web: dall'anno 2024-25 la C.2 si registra nelle raccolte fondi occasionali
+            if tipo.codice == 'C.2' and anno.end.year >= 2025:
+                raise ValueError("La tipologia C.2 non è selezionabile: usare la sezione "
+                                 "'Raccolte fondi occasionali' dell'app web")
 
         if voce.data_operazione is None:
             raise ValueError('Manca la data operazione')
@@ -500,11 +535,9 @@ class ToolBilancioClient:
             data = ROME.localize(data)
         if not anno.start <= data <= anno.end:
             raise ValueError(f'La data {data:%d/%m/%Y} è fuori dall\'anno di esercizio {anno.longlabel}')
-        if not anno.modificabile:
-            raise ValueError(f"L'anno di esercizio {anno.longlabel} non è più modificabile")
         if self.is_anno_bloccato():
             raise ValueError(f"L'anno di esercizio {anno.longlabel} è bloccato sul servizio")
-        return tipi[dettagli.idtipo]
+        return tipo
 
     def post_voce(self, vocebilancio: VoceBilancio, debug: bool = False, valida: bool = True):
         '''
@@ -543,6 +576,161 @@ class ToolBilancioClient:
             raise ToolBilancioResponseError('Parsing risposta fallito') from e
 
         return inserted_voce
+
+    def _voce_grezza(self, voceid: int, conto: Union[None, int, ContoCassa] = None) -> dict:
+        '''Voce come la restituisce listbyparams (è ciò che l'app web rimanda quando la modifica)'''
+        contoid = conto.id if isinstance(conto, ContoCassa) else (conto or 0)
+        payload = {**self._payload_accesso(), 'contoid': contoid}
+        voci_raw = self._get_json('POST', '/vocecassa/listbyparams', json=payload)
+        if not isinstance(voci_raw, list):
+            raise ToolBilancioResponseError('Elenco voci: formato della risposta inatteso')
+        for raw in voci_raw:
+            if isinstance(raw, dict) and raw.get('id') == voceid and voceid:
+                return raw
+        raise ValueError(f'La voce {voceid} non è tra le voci di incarico e anno selezionati')
+
+    def get_voce(self, voceid: int, conto: Union[None, int, ContoCassa] = None) -> VoceBilancio:
+        '''
+        Una voce dell'incarico e dell'anno selezionati, cercata per id. Indicare il conto, se noto,
+        rende la richiesta più leggera. Solleva ValueError se la voce non c'è.
+        '''
+        raw = self._voce_grezza(voceid, conto)
+        try:
+            return VoceBilancio.from_payload(raw, self.conti, self.categorie)
+        except (KeyError, TypeError, ValueError) as e:
+            raise ToolBilancioResponseError(f'Voce {voceid} non interpretabile ({type(e).__name__})') from e
+
+    @staticmethod
+    def _valida_voce_esistente(voce: VoceBilancio, operazione: str):
+        if voce.is_saldo_calcolato or voce.is_saldoiniziale or voce.is_saldoiniziale_manuale:
+            raise ValueError(f"La voce {voce.id} è un saldo iniziale: la {operazione} si fa dall'app web")
+        if voce.consolidata:
+            raise ValueError(f'La voce {voce.id} è consolidata e non si può più cambiare')
+
+    def valida_eliminazione(self, voce: VoceBilancio):
+        '''Controlli prima di eliminare una voce (letta con get_voce); solleva ValueError'''
+        anno = self._valida_scrittura()
+        self._valida_voce_esistente(voce, 'eliminazione')
+        if self.is_anno_bloccato():
+            raise ValueError(f"L'anno di esercizio {anno.longlabel} è bloccato sul servizio")
+
+    def update_voce(
+        self,
+        voceid: int,
+        *,
+        conto_attuale: Union[None, int, ContoCassa] = None,
+        descrizione: Optional[str] = None,
+        data_operazione: Union[None, datetime.date, datetime.datetime] = None,
+        importo: Optional[float] = None,
+        verso: Optional[str] = None,
+        idtipo: Optional[int] = None,
+        conto: Union[None, int, ContoCassa] = None,
+        categoria: Any = INVARIATO,
+        note: Any = INVARIATO,
+        debug: bool = False,
+    ) -> VoceBilancio:
+        '''
+        Modifica una voce esistente come fa l'app web: rilegge la voce dal servizio, cambia solo
+        i campi indicati e la rimanda a /vocecassa/save con il suo id. Ritorna la voce salvata.
+
+        conto_attuale: conto in cui si trova ora la voce (facoltativo, rende la ricerca più leggera).
+        importo: in euro, positivo; verso: 'entrata' o 'uscita'. Cambiando verso vanno indicati
+        anche importo e tipo, perché l'app web li azzera.
+        conto: nuovo conto. categoria: id, Categoria o None per toglierla. note: testo o None.
+        I campi non indicati restano invariati. Prima dell'invio la voce viene controllata con le
+        stesse regole dell'inserimento.
+        '''
+        if verso not in (None, 'entrata', 'uscita'):
+            raise ValueError("verso deve essere 'entrata', 'uscita' o None")
+        raw = self._voce_grezza(voceid, conto_attuale)
+        attuale = VoceBilancio.from_payload(raw, self.conti, self.categorie)
+        self._valida_voce_esistente(attuale, 'modifica')
+
+        verso_attuale = 'entrata' if raw.get('e_idtipo') else 'uscita'
+        p_attuale = 'e' if verso_attuale == 'entrata' else 'u'
+        nuovo_verso = verso or verso_attuale
+        p = 'e' if nuovo_verso == 'entrata' else 'u'
+        voce = dict(raw)
+
+        if descrizione is not None:
+            voce['descrizione'] = descrizione.strip()
+        if data_operazione is not None:
+            if isinstance(data_operazione, datetime.datetime):
+                data_operazione = (data_operazione.astimezone(ROME).date() if data_operazione.tzinfo
+                                   else data_operazione.date())
+            voce['data_operazione'] = ROME.localize(datetime.datetime(
+                data_operazione.year, data_operazione.month, data_operazione.day)).isoformat()
+
+        if nuovo_verso != verso_attuale:
+            if importo is None or idtipo is None:
+                raise ValueError(f"Per trasformare la voce in {nuovo_verso} servono anche importo e tipo")
+            for chiave in ('importo', 'idtipo', 'codicetipo', 'descrizionetipo'):
+                voce[f'{p_attuale}_{chiave}'] = None
+            voce['tipoEntrataMinisteroId' if p_attuale == 'e' else 'tipoUscitaMinisteroId'] = None
+        if importo is not None:
+            voce[f'{p}_importo'] = round(float(importo), 2)
+        tipo_cambiato = idtipo is not None and (idtipo != raw.get(f'{p}_idtipo') or nuovo_verso != verso_attuale)
+        if idtipo is not None:
+            voce[f'{p}_idtipo'] = idtipo
+
+        if conto is not None:
+            contoid = conto.id if isinstance(conto, ContoCassa) else conto
+            nuovo_conto = next((c for c in self.conti if c.id == contoid), None)
+            if nuovo_conto is None:
+                raise ValueError(f'Il conto {contoid} non è tra i conti attivi di incarico e anno selezionati')
+            voce['idconto'] = nuovo_conto.id
+            voce['conto'] = nuovo_conto.label
+        if categoria is not INVARIATO:
+            categoriaid = categoria.id if isinstance(categoria, Categoria) else categoria
+            nuova_categoria = None
+            if categoriaid is not None:
+                nuova_categoria = next((c for c in self.categorie if c.id == categoriaid), None)
+                if nuova_categoria is None:
+                    raise ValueError(f'La categoria {categoriaid} non è tra quelle disponibili')
+            voce['idcategoria'] = categoriaid
+            if 'categoria' in voce:
+                voce['categoria'] = nuova_categoria.label if nuova_categoria else None
+        if note is not INVARIATO:
+            voce['note'] = note
+
+        try:
+            modificata = VoceBilancio.from_payload(voce, self.conti, self.categorie)
+        except (KeyError, TypeError, ValueError) as e:
+            raise ValueError(f'Dati della voce non validi ({type(e).__name__})') from e
+        dettagli_attuali = DettagliVoce.from_voce_payload(p_attuale, raw)
+        tipo_attuale = None
+        if dettagli_attuali is not None and dettagli_attuali.idtipo:
+            tipo_attuale = next((t for t in self.tipi_voce or [] if t.id == dettagli_attuali.idtipo), None) or TipoVoce(
+                id=dettagli_attuali.idtipo, label=dettagli_attuali.descrizionetipo or '',
+                verso=verso_attuale, codice=dettagli_attuali.codicetipo)
+        tipo = self._valida_dati_voce(modificata, tipo_attuale=None if tipo_cambiato else tipo_attuale)
+        if tipo_cambiato:
+            # Come l'app web aggiorna la descrizione del tipo; il codice e la voce del ministero
+            # li ricalcola il servizio (nell'inserimento non vengono inviati)
+            voce[f'{p}_descrizionetipo'] = tipo.label
+            voce[f'{p}_codicetipo'] = tipo.codice
+            voce['tipoEntrataMinisteroId' if p == 'e' else 'tipoUscitaMinisteroId'] = None
+
+        payload = {
+            'req': {**self._payload_accesso(), 'contoid': voce['idconto']},
+            'vocecassa': voce,
+        }
+        log_payload = logger.info if debug else logger.debug
+        log_payload('Invio payload: %s', json.dumps(payload))
+
+        response = self._request('POST', '/vocecassa/save', json=payload)
+        self._check_status(response, f'Modifica voce {voceid}')
+        log_payload('Ricevuto payload: %s', response.text)
+        voce_raw = self._json_o_rifiuto(response, f'Modifica voce {voceid}')
+        try:
+            salvata = VoceBilancio.from_payload(voce_raw, self.conti, self.categorie)
+        except Exception as e:
+            logger.warning('Modifica di %s potrebbe essere fallita, parsing non riuscito: %s', voceid, response.text)
+            raise ToolBilancioResponseError('Parsing risposta fallito') from e
+        if salvata.id != voceid:
+            logger.warning('Modifica di %s: il servizio ha risposto con la voce %s', voceid, salvata.id)
+            raise ToolBilancioResponseError(f'Modifica voce {voceid}: il servizio ha risposto con la voce {salvata.id}')
+        return salvata
 
     def delete_voce(self, voceid: int, debug: bool = False, contoid: Optional[int] = None):
         '''

@@ -6,7 +6,6 @@ import pytest
 from agesci_tool_bilancio_pyhelper import (
     ContoCassa,
     DettagliVoce,
-    ToolBilancioClient,
     ToolBilancioResponseError,
     ToolBilancioRifiutoError,
     VoceBilancio,
@@ -14,7 +13,7 @@ from agesci_tool_bilancio_pyhelper import (
 )
 from agesci_tool_bilancio_pyhelper.main import API_BASE_URL
 
-from .conftest import CODICE_SOCIO, PASSWORD, conto, tipi_entrata_payload, tipi_uscita_payload, voce
+from .conftest import client_per_scrittura, conto, voce
 
 SAVE = f'{API_BASE_URL}/vocecassa/save'
 OGGI = datetime.date.today()
@@ -22,12 +21,7 @@ OGGI = datetime.date.today()
 
 @pytest.fixture
 def client(api_base):
-    api_base.get(f'{API_BASE_URL}/vocecassa/tipi_entrata', json=tipi_entrata_payload())
-    api_base.get(f'{API_BASE_URL}/vocecassa/tipi_uscita', json=tipi_uscita_payload())
-    api_base.post(f'{API_BASE_URL}/rendiconto/checkifnoteditable', json=False)
-    c = ToolBilancioClient(CODICE_SOCIO, PASSWORD)
-    c.login_and_load()
-    return c
+    return client_per_scrittura(api_base)
 
 
 def nuova_voce(client, **kwargs):
