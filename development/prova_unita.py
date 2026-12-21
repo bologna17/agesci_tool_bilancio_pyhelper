@@ -11,8 +11,8 @@ elimina la voce, controllando ogni passaggio rileggendo la voce. Si ferma al pri
 Credenziali come per prova_scrittura.py (TB_CODICE_SOCIO, TB_PASSWORD, oppure richieste a
 terminale). Parametri, modificabili con variabili d'ambiente:
     TB_INCARICO   indice dell'incarico di gruppo (default 0)
-    TB_ANNO       rendicontoid (default: quello in corso; ammesso anche un anno precedente
-                  ancora modificabile, se le unità ci sono solo lì)
+    TB_ANNO       rendicontoid, oppure anno di inizio (es. 2025 per il 2025-26); default
+                  quello in corso; ammesso anche un anno precedente ancora modificabile
     TB_CONTO      id del conto (default: il primo conto attivo)
     TB_TIPO       id del tipo di uscita (default: la prima voce scout di uscita del gruppo)
     TB_UNITA      codice dell'unità del primo inserimento (default: la prima unità non di gruppo)
@@ -84,8 +84,17 @@ def main():
     accesso = client.accesso_incarico_active
     print(f'Incarico: {accesso.descrizione} (tipoIncarico={accesso.tipoIncarico}, accessoTipo={accesso.accessoTipo})')
     client.load_anni_esercizio()
+    print('Anni di esercizio:')
+    for a in client.anni_esercizio:
+        print(f'  id={a.id:<4} {a.longlabel}  in_corso={a.in_corso} modificabile={a.modificabile}')
     if os.environ.get('TB_ANNO'):
-        client.select_anno_esercizio(int(os.environ['TB_ANNO']))
+        valore = int(os.environ['TB_ANNO'])
+        # Un valore come 2025 indica l'anno di esercizio che inizia il 1 ottobre di quell'anno
+        scelto = next((a for a in client.anni_esercizio
+                       if (a.start.year == valore if valore >= 2000 else a.id == valore)), None)
+        if scelto is None:
+            stop(f'anno di esercizio {valore} inesistente')
+        client.select_anno_esercizio(scelto)
     else:
         client.load_conti()
         client.load_categorie()
@@ -130,7 +139,11 @@ def main():
         stop("l'anno deve essere modificabile")
     if not anno.in_corso:
         print(f"\nATTENZIONE: l'anno {anno.longlabel} non è quello in corso (scelto con TB_ANNO).")
+    # La voce di prova va dentro l'anno scelto: oggi, oppure l'ultimo giorno di un anno precedente
     oggi = datetime.date.today()
+    inizio, fine = anno.start.date(), anno.end.date()
+    if not inizio <= oggi <= fine:
+        oggi = fine
     contoid = int(os.environ['TB_CONTO']) if os.environ.get('TB_CONTO') else (
         client.conti[0].id if client.conti else None)
     conto = next((c for c in client.conti if c.id == contoid), None)
@@ -148,7 +161,7 @@ def main():
         stop('serve almeno una seconda unità per provare il cambio')
 
     if voci_di_prova(client, conto.id, oggi):
-        stop(f'ci sono già voci "{DESCRIZIONE}" di oggi su questo conto: eliminarle prima dall\'app')
+        stop(f'ci sono già voci "{DESCRIZIONE}" del {oggi:%d/%m/%Y} su questo conto: eliminarle prima dall\'app')
     voce = VoceBilancio(
         descrizione=DESCRIZIONE,
         conto=conto,
