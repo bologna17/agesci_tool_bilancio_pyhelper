@@ -23,6 +23,7 @@ from .types import ContoCassa
 from .types import DescrizioneAccesso
 from .types import Giroconto
 from .types import TipoVoce
+from .types import Unita
 
 from .utils import ROME
 from .utils import parse_nullable_isoformat_datetime
@@ -194,6 +195,57 @@ class ToolBilancioClient:
         if reload and self.anno_esercizio_active is not None:
             self.load_conti()
             self.load_categorie()
+
+    def _incarico_grezzo(self) -> dict:
+        '''Dati dell'incarico selezionato come li ha restituiti il login'''
+        accesso = self._accesso()
+        indice = next((i for i, a in enumerate(self.accessi_incarichi) if a is accesso), None)
+        incarichi = (self.user_info or {}).get('incarichiSocio') or []
+        if indice is None or indice >= len(incarichi) or not isinstance(incarichi[indice], dict):
+            return {}
+        return incarichi[indice]
+
+    def get_unita(self) -> list[Unita]:
+        '''
+        Unità a cui si possono assegnare le voci con l'incarico selezionato, come le propone
+        l'app web: solo negli incarichi di gruppo, per capo gruppo e tesoriere di gruppo
+        (altrimenti la lista è vuota). Il gruppo stesso compare come unità di branca "G".
+        Dipendono anche dall'anno di esercizio selezionato (storico delle unità).
+        '''
+        if not self._accesso().assegna_unita:
+            return []
+        unita = [Unita.from_payload(r) for r in self._unita_grezze() if isinstance(r, dict)]
+        return sorted((u for u in unita if u is not None), key=lambda u: u.label)
+
+    def _unita_grezze(self) -> list:
+        '''
+        Come l'app web: le unità dell'anno di esercizio selezionato da dati.storicoUnita (anno =
+        anno solare di fine dell'esercizio), se ci sono, altrimenti dati.unita
+        '''
+        dati = self._incarico_grezzo().get('dati') or {}
+        anno = self.anno_esercizio_active
+        storico = dati.get('storicoUnita') or []
+        if anno is not None and isinstance(storico, list):
+            dell_anno = [u for u in storico if isinstance(u, dict) and str(u.get('anno')) == str(anno.end.year)]
+            if dell_anno:
+                return dell_anno
+        return dati.get('unita') or []
+
+    def _valida_assegna_unita(self):
+        accesso = self._accesso()
+        if not accesso.assegna_unita:
+            raise ValueError(f"Con l'incarico \"{accesso.descrizione}\" le voci non si assegnano a un'unità")
+
+    def _trova_unita(self, unita: Union[str, Unita]) -> Unita:
+        '''Unità indicata per codice (es. "L1") tra quelle dell'incarico; ValueError se non c'è'''
+        self._valida_assegna_unita()
+        codice = (unita.codice if isinstance(unita, Unita) else str(unita)).strip().upper()
+        disponibili = self.get_unita()
+        trovata = next((u for u in disponibili if u.codice.upper() == codice), None)
+        if trovata is None:
+            elenco = ', '.join(u.codice for u in disponibili) or 'nessuna'
+            raise ValueError(f'L\'unità "{codice}" non è tra quelle del gruppo (disponibili: {elenco})')
+        return trovata
 
     def _accesso(self) -> DescrizioneAccesso:
         if not self.is_authenticated():
@@ -422,6 +474,8 @@ class ToolBilancioClient:
         tipo: Optional[str] = None,
         includi_saldi_calcolati: bool = False,
         anno: Union[None, int, AnnoEsercizio] = None,
+        unita: Union[None, str, Unita] = None,
+        senza_unita: bool = False,
     ) -> list[VoceBilancio]:
         '''
         Voci di prima nota dell'anno di esercizio e dell'incarico selezionati, ordinate per data.
@@ -436,9 +490,15 @@ class ToolBilancioClient:
         anno: per leggere le voci di un altro anno di esercizio dello stesso incarico senza
         cambiare quello selezionato (i conti non più attivi restano senza oggetto conto, e i tipi
         sono quelli di quell'anno: confrontarli per codice e nome, non per id).
+        unita: solo le voci assegnate all'unità con questo codice (es. "L1"); senza_unita=True:
+        solo le voci non assegnate a nessuna unità.
         '''
         if tipo not in (None, 'entrata', 'uscita'):
             raise ValueError("tipo deve essere 'entrata', 'uscita' o None")
+        if unita is not None and senza_unita:
+            raise ValueError('Indicare unita oppure senza_unita, non entrambi')
+        codice_unita = (unita.codice if isinstance(unita, Unita) else str(unita)).strip().upper() \
+            if unita is not None else None
         contoid = conto.id if isinstance(conto, ContoCassa) else (conto or 0)
         categoriaid = categoria.id if isinstance(categoria, Categoria) else categoria
         if isinstance(data_da, datetime.datetime):
@@ -479,6 +539,10 @@ class ToolBilancioClient:
                 return False
             if tipo == 'uscita' and not voce.is_uscita:
                 return False
+            if codice_unita is not None and (voce.unita_codice or '').strip().upper() != codice_unita:
+                return False
+            if senza_unita and voce.unita_codice:
+                return False
             return True
 
         minimo = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
@@ -493,7 +557,10 @@ class ToolBilancioClient:
         '''
         if voce.id is not None:
             raise ValueError('La voce ha già un id: post_voce serve solo per inserire voci nuove')
-        return self._valida_dati_voce(voce)
+        tipo = self._valida_dati_voce(voce)
+        if voce.unita_codice:
+            self._trova_unita(voce.unita_codice)
+        return tipo
 
     def _valida_scrittura(self) -> AnnoEsercizio:
         '''Incarico e anno selezionati permettono di scrivere? Ritorna l'anno selezionato'''
@@ -556,7 +623,8 @@ class ToolBilancioClient:
     def post_voce(self, vocebilancio: VoceBilancio, debug: bool = False, valida: bool = True):
         '''
         Inserisce una nuova voce. Con valida=True (predefinito) la voce viene prima controllata con
-        valida_voce() e la descrizione del tipo viene compilata come fa l'app web.
+        valida_voce() e la descrizione del tipo viene compilata come fa l'app web. Per assegnarla
+        a un'unità basta indicare voce.unita_codice (vedi get_unita()): il nome lo aggiunge il client.
         '''
         conto = vocebilancio.conto
         if conto is None:
@@ -574,6 +642,10 @@ class ToolBilancioClient:
             prefisso = 'e' if tipo.verso == 'entrata' else 'u'
             payload['vocecassa'][f'{prefisso}_descrizionetipo'] = (
                 payload['vocecassa'].get(f'{prefisso}_descrizionetipo') or tipo.label)
+            # Come l'app web: con l'unità si invia il suo nome, senza unità entrambi i campi vuoti
+            unita = self._trova_unita(vocebilancio.unita_codice) if vocebilancio.unita_codice else None
+            payload['vocecassa']['unita_codice'] = unita.codice if unita else None
+            payload['vocecassa']['unita_nome'] = unita.nome if unita else None
 
         log_payload = logger.info if debug else logger.debug
         log_payload('Invio payload: %s', json.dumps(payload))
@@ -648,6 +720,7 @@ class ToolBilancioClient:
         conto: Union[None, int, ContoCassa] = None,
         categoria: Any = INVARIATO,
         note: Any = INVARIATO,
+        unita: Any = INVARIATO,
         solo_verifica: bool = False,
         debug: bool = False,
     ) -> VoceBilancio:
@@ -659,6 +732,7 @@ class ToolBilancioClient:
         importo: in euro, positivo; verso: 'entrata' o 'uscita'. Cambiando verso vanno indicati
         anche importo e tipo, perché l'app web li azzera.
         conto: nuovo conto. categoria: id, Categoria o None per toglierla. note: testo o None.
+        unita: codice dell'unità (es. "L1", vedi get_unita()), Unita o None per toglierla.
         I campi non indicati restano invariati. Prima dell'invio la voce viene controllata con le
         stesse regole dell'inserimento. Con solo_verifica=True non invia nulla e ritorna la voce
         come sarebbe dopo la modifica.
@@ -715,6 +789,17 @@ class ToolBilancioClient:
                 voce['categoria'] = nuova_categoria.label if nuova_categoria else None
         if note is not INVARIATO:
             voce['note'] = note
+        unita_cambiata = False
+        if unita is not INVARIATO:
+            if unita is None or (isinstance(unita, str) and not unita.strip()):
+                if raw.get('unita_codice'):
+                    self._valida_assegna_unita()
+                nuova_unita = None
+            else:
+                nuova_unita = self._trova_unita(unita)
+            unita_cambiata = (nuova_unita.codice if nuova_unita else None) != (raw.get('unita_codice') or None)
+            voce['unita_codice'] = nuova_unita.codice if nuova_unita else None
+            voce['unita_nome'] = nuova_unita.nome if nuova_unita else None
 
         try:
             modificata = VoceBilancio.from_payload(voce, self.conti, self.categorie)
@@ -734,7 +819,10 @@ class ToolBilancioClient:
             voce[f'{p}_codicetipo'] = tipo.codice
             voce['tipoEntrataMinisteroId' if p == 'e' else 'tipoUscitaMinisteroId'] = None
         if solo_verifica:
-            return VoceBilancio.from_payload(voce, self.conti, self.categorie)
+            verificata = VoceBilancio.from_payload(voce, self.conti, self.categorie)
+            if unita_cambiata:
+                verificata.unita_full_name = None  # lo ricalcola il servizio
+            return verificata
 
         payload = {
             'req': {**self._payload_accesso(), 'contoid': voce['idconto']},
@@ -898,11 +986,8 @@ class ToolBilancioClient:
         if accesso.accessoTipo in (1, 2):
             return 16
         if accesso.accessoTipo in (3, 4):
-            indice = next((i for i, a in enumerate(self.accessi_incarichi) if a is accesso), None)
-            incarichi = (self.user_info or {}).get('incarichiSocio') or []
-            if indice is not None and indice < len(incarichi):
-                unita = (incarichi[indice].get('dati') or {}).get('unita') or []
-                return 4 * len(unita) if unita else None
+            unita = (self._incarico_grezzo().get('dati') or {}).get('unita') or []
+            return 4 * len(unita) if unita else None
         return None
 
     @staticmethod

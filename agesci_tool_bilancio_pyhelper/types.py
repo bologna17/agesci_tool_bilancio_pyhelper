@@ -36,6 +36,10 @@ LIVELLO_TIPI_PER_TIPO_INCARICO = {1: 'z', 2: 'g', 3: 'g', 100: 'r'}
 ACCESSO_TIPO_SOLA_LETTURA = (11, 12, 13)
 TIPO_INCARICO_SOLA_LETTURA = (4, 5)
 
+# L'app web fa scegliere l'unità di una voce solo negli incarichi di gruppo, a capo gruppo e tesoriere
+TIPO_INCARICO_GRUPPO = 2
+ACCESSO_TIPO_ASSEGNA_UNITA = (3, 4)
+
 
 @dataclass(slots=True)
 class DescrizioneAccesso:
@@ -113,6 +117,11 @@ class DescrizioneAccesso:
         '''True se l'app web non permette di inserire voci con questo incarico'''
         return (self.accessoTipo in ACCESSO_TIPO_SOLA_LETTURA
                 or self.tipoIncarico in TIPO_INCARICO_SOLA_LETTURA)
+
+    @property
+    def assegna_unita(self) -> bool:
+        '''True se con questo incarico l'app web permette di assegnare le voci a un'unità'''
+        return self.tipoIncarico == TIPO_INCARICO_GRUPPO and self.accessoTipo in ACCESSO_TIPO_ASSEGNA_UNITA
 
 
 @dataclass(slots=True)
@@ -316,6 +325,35 @@ class Categoria:
             label=raw_payload['label'],
             nomeUnita=raw_payload.get('nomeUnita'),
         )
+
+
+@dataclass(slots=True)
+class Unita:
+    '''Unità del gruppo a cui si può assegnare una voce, dai dati dell'incarico restituiti dal login'''
+    codice: str
+    '''Lettera della branca e progressivo, es. "L1"; il gruppo stesso è "G1"'''
+    branca: str
+    nome: Optional[str] = None
+
+    @classmethod
+    def from_payload(cls, raw_payload: dict) -> Optional['Unita']:
+        '''None per le righe senza progressivo, che l'app web non propone'''
+        cun, prog = raw_payload.get('cun'), raw_payload.get('prog')
+        if not cun or not prog:
+            return None
+        # Il nome si tiene com'è (per il gruppo è ''): l'app web lo invia così come unita_nome
+        return cls(codice=f'{cun}{prog}', branca=cun, nome=raw_payload.get('nome'))
+
+    @property
+    def is_gruppo(self) -> bool:
+        return self.branca == 'G'
+
+    @property
+    def label(self) -> str:
+        '''Come nell'elenco dell'app web: "Gruppo G1" oppure "L1 - NOME"'''
+        if self.is_gruppo:
+            return f'Gruppo {self.codice}'
+        return f'{self.codice} - {self.nome}' if self.nome else self.codice
 
 
 @dataclass(slots=True)
